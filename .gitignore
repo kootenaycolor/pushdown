@@ -1,0 +1,17 @@
+# Credentials and tokens — never commit these
+credentials.json
+token.json
+
+# Build artifacts
+dist/
+build/
+*.spec
+launcher_stub.c
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# macOS
+.DS_Store
