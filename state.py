@@ -60,6 +60,7 @@ class DownloadEntry:
     is_workspace_export: bool = False  # Google Docs etc. exported, not raw bytes
     export_mime: Optional[str] = None  # target mime for Workspace export
     job_id: str = ""                   # ID of the job/tile that owns this entry
+    is_anonymous: bool = False         # downloaded without OAuth (public file)
 
     @classmethod
     def new(cls, drive_file_id: str, file_name: str, file_size: int,
@@ -70,6 +71,7 @@ class DownloadEntry:
             rel_path: str = "", job_id: str = "",
             is_workspace_export: bool = False,
             export_mime: Optional[str] = None,
+            is_anonymous: bool = False,
             status: str = STATUS_QUEUED) -> "DownloadEntry":
         return cls(
             id=str(uuid.uuid4()),
@@ -89,6 +91,7 @@ class DownloadEntry:
             job_id=job_id,
             is_workspace_export=is_workspace_export,
             export_mime=export_mime,
+            is_anonymous=is_anonymous,
         )
 
     def partial_path(self) -> str:

@@ -102,6 +102,37 @@ You need a `credentials.json` from Google Cloud Console.
 
 > The Drive API is free for personal use. No billing required.
 
+### Anonymous mode
+
+Toggle **Anonymous mode** in the link panel to download a single public
+("anyone with the link") Google Drive file **without a connected account**.
+
+**What it does:**
+- Sends a request to the `drive.usercontent.google.com` download endpoint with
+  `confirm=t` — the same approach used by tools like gdown.
+- Streams the file in chunks, resumes via HTTP `Range`, and verifies size on
+  completion (md5 is not available without the API).
+- The filename is derived from the `Content-Disposition` response header; if the
+  header is absent, the file is saved as `<file_id>.download`.
+
+**Hard limits — read before using:**
+- **Single files only.** Folders require an authenticated account to enumerate
+  their children (`files.list` is an authenticated API call). Pasting a folder
+  URL in anonymous mode shows an error without attempting any network request.
+- **Public files only.** Files that require sign-in or are restricted to specific
+  users will fail with a clear message prompting you to connect an account.
+- **Best-effort, not guaranteed.** The `usercontent` download endpoint is
+  undocumented and may be rate-limited, blocked, or changed by Google at any
+  time without notice. Authenticated downloads are always preferred when an
+  account is connected.
+- **No quota fallback, no Workspace export.** Both features require API calls
+  that can only be made with a signed-in account.
+
+**When to use it:**
+Anonymous mode is useful for downloading a single public file quickly, without
+going through the OAuth consent flow. For anything else — folders, restricted
+files, Workspace docs, or reliable production use — connect a Google account.
+
 ### Link history
 
 Pushdown keeps a list of the last 25 Drive links and browser selections you've

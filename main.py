@@ -38,8 +38,8 @@ import config
 import drive as drivelib
 import drive_accounts
 import notify
-from drive import StopRequested
-from links import parse_drive_link
+from drive import StopRequested, AnonDownloadBlocked
+from links import parse_drive_link, KIND_FOLDER
 
 # Transient HTTP statuses worth retrying during resolve (metadata/list calls).
 _RESOLVE_RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -758,6 +758,239 @@ class ResolveWorker:
         }
 
 
+# ── AnonResolveWorker — header probe for public files (no OAuth) ─────────────────
+
+class AnonResolveWorker:
+    """Resolves a public Drive link for anonymous download.
+
+    Sends a GET with stream=True, reads only the response headers (then closes
+    without reading the body) to determine the filename and size. The actual
+    download is a fresh request from AnonDownloadWorker.
+    """
+
+    def __init__(self, token: str, file_id: str, resource_key,
+                 destination: str, pq: queue.Queue, url: str = ""):
+        self._token = token
+        self._file_id = file_id
+        self._rk = resource_key
+        self._dest = destination
+        self._pq = pq
+        self._url = url
+
+    def run(self):
+        tok = self._token
+        try:
+            self._pq.put(("resolve_status", tok, "Checking public link…"))
+
+            params: dict = {"id": self._file_id, "export": "download", "confirm": "t"}
+            headers: dict[str, str] = {}
+            if self._rk:
+                params["resourcekey"] = self._rk
+                headers["X-Goog-Drive-Resource-Keys"] = f"{self._file_id}/{self._rk}"
+
+            session = _requests.Session()
+            resp = session.get(drivelib.ANON_DOWNLOAD_URL, params=params,
+                               headers=headers, stream=True, timeout=(30, 60))
+            resp.close()
+
+            if resp.status_code == 403:
+                self._pq.put(("resolve_error", tok,
+                    "This file is not publicly shared, or anonymous download was "
+                    "blocked by Google. Connect a Google account to download it."))
+                return
+
+            ct = resp.headers.get("Content-Type", "")
+            if "text/html" in ct:
+                self._pq.put(("resolve_error", tok,
+                    "This file is not publicly shared, or anonymous download was "
+                    "blocked by Google. Connect a Google account to download it."))
+                return
+
+            if resp.status_code not in (200, 206):
+                self._pq.put(("resolve_error", tok,
+                    f"Server returned HTTP {resp.status_code}."))
+                return
+
+            # Derive filename from Content-Disposition; fall back to <id>.download
+            cd = resp.headers.get("Content-Disposition", "")
+            raw_name = drivelib.parse_content_disposition(cd)
+            if not raw_name:
+                raw_name = f"{self._file_id}.download"
+            filename = drivelib.sanitize_filename(raw_name)
+
+            try:
+                file_size = int(resp.headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                file_size = 0
+
+            os.makedirs(self._dest, exist_ok=True)
+            local = unique_disk_path(self._dest, filename)
+            entry = DownloadEntry.new(
+                drive_file_id=self._file_id,
+                file_name=os.path.basename(local),
+                file_size=file_size,
+                local_path=local,
+                account_id="",
+                resource_key=self._rk,
+                group_id=self._file_id,
+                group_name=os.path.basename(local),
+                job_id=tok,
+                is_anonymous=True,
+            )
+            payload = {
+                "kind": "file",
+                "group_name": entry.file_name,
+                "entries": [entry],
+                "total_size": file_size,
+                "skipped": [],
+                "n_files": 1,
+                "job_id": tok,
+                "destination": self._dest,
+                "dir_paths": [],
+                "file_id": self._file_id,
+                "resource_key": self._rk,
+                "url": self._url,
+                "account_id": "",
+                "is_anonymous": True,
+            }
+            self._pq.put(("resolve_done", tok, payload))
+
+        except Exception as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+
+
+# ── AnonDownloadWorker — streams a public file without OAuth ──────────────────────
+
+class AnonDownloadWorker:
+    """Downloads a public Google Drive file anonymously.
+
+    Reuses the same streaming / resume / bandwidth / verify primitives as
+    DownloadWorker. Skips quota-fallback and Workspace export (neither is
+    possible without an API session). Best-effort: if Google blocks the
+    download, fails with a clear actionable message.
+    """
+    MAX_RETRIES = 3
+    _STATE_SAVE_INTERVAL = 2.0
+
+    def __init__(self, entry: DownloadEntry, state: StateManager,
+                 pq: queue.Queue, stop_event: threading.Event,
+                 bucket: drivelib.TokenBucket, verify: bool):
+        self._entry = entry
+        self._state = state
+        self._pq = pq
+        self._stop = stop_event
+        self._bucket = bucket
+        self._verify = verify
+        self._last_save = 0.0
+
+    def _progress_cb(self, written: int) -> None:
+        self._pq.put(("progress", self._entry.id, written))
+        now = time.monotonic()
+        if now - self._last_save >= self._STATE_SAVE_INTERVAL:
+            self._last_save = now
+            self._state.update(self._entry.id, bytes_downloaded=written)
+
+    def run(self):
+        entry = self._entry
+        entry_id = entry.id
+        partial = entry.partial_path()
+        try:
+            self._pq.put(("status", entry_id, "Connecting…"))
+            os.makedirs(os.path.dirname(entry.local_path) or ".", exist_ok=True)
+            self._state.update(entry_id, status=STATUS_IN_PROGRESS)
+            self._pq.put(("status", entry_id, "Downloading…"))
+
+            written = self._download_with_retries(entry, partial)
+            if written is None:
+                return
+
+            # Verify by size; md5 is unavailable without the Drive API
+            if self._verify and entry.file_size > 0:
+                self._pq.put(("verifying", entry_id, None))
+                ok, reason = drivelib.verify_file(partial, entry.file_size)
+                if not ok:
+                    try:
+                        os.remove(partial)
+                    except OSError:
+                        pass
+                    self._state.update(entry_id, status=STATUS_FAILED,
+                                       error=f"Verification failed: {reason}",
+                                       bytes_downloaded=0)
+                    self._pq.put(("error", entry_id, f"Verification failed: {reason}"))
+                    return
+
+            final = entry.local_path
+            if os.path.exists(final):
+                final = unique_disk_path(os.path.dirname(final),
+                                         os.path.basename(final))
+            os.replace(partial, final)
+            final_size = os.path.getsize(final)
+            self._state.update(entry_id, status=STATUS_COMPLETED,
+                               local_path=final, bytes_downloaded=final_size,
+                               completed_at=datetime.now(timezone.utc).isoformat())
+            self._pq.put(("done", entry_id, final))
+
+        except StopRequested:
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_PAUSED, bytes_downloaded=disk)
+            self._pq.put(("cancelled", entry_id, None))
+
+        except AnonDownloadBlocked:
+            msg = ("This file is not publicly shared, or anonymous download was "
+                   "blocked by Google. Connect a Google account to download it.")
+            self._state.update(entry_id, status=STATUS_FAILED, error=msg)
+            self._pq.put(("error", entry_id, msg))
+
+        except OSError as e:
+            msg = DownloadWorker._friendly_oserror(e)
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_FAILED, error=msg,
+                               bytes_downloaded=disk)
+            self._pq.put(("error", entry_id, msg))
+
+        except Exception as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+
+    def _download_with_retries(self, entry, partial):
+        retry_count = 0
+        while True:
+            try:
+                return drivelib.download_anonymous(
+                    entry.drive_file_id, partial,
+                    resource_key=entry.resource_key,
+                    progress_cb=self._progress_cb,
+                    stop_event=self._stop,
+                    bucket=self._bucket)
+            except StopRequested:
+                disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+                self._state.update(entry.id, status=STATUS_PAUSED,
+                                   bytes_downloaded=disk)
+                self._pq.put(("cancelled", entry.id, None))
+                return None
+            except AnonDownloadBlocked:
+                raise
+            except (_requests.exceptions.RequestException, drivelib.TransientHTTPError,
+                    ConnectionError, TimeoutError, socket.timeout, socket.error) as e:
+                retry_count += 1
+                if retry_count > self.MAX_RETRIES:
+                    raise RuntimeError(
+                        f"Network error after {self.MAX_RETRIES} retries: {e}")
+                self._pq.put(("retrying", entry.id, retry_count))
+                wait = max(1, 2 ** (retry_count - 1))
+                for remaining in range(wait, 0, -1):
+                    if self._stop.is_set():
+                        disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+                        self._state.update(entry.id, status=STATUS_PAUSED,
+                                           bytes_downloaded=disk)
+                        self._pq.put(("cancelled", entry.id, None))
+                        return None
+                    self._pq.put(("status", entry.id,
+                                  f"Network error — retrying in {remaining}s  "
+                                  f"(attempt {retry_count}/{self.MAX_RETRIES})"))
+                    time.sleep(1)
+
+
 # ── Widgets ─────────────────────────────────────────────────────────────────────
 
 class KToggle(QWidget):
@@ -939,6 +1172,7 @@ class TitleBar(QFrame):
         self._status_lbl.setFont(F_BODY(12))
         self._status_lbl.setStyleSheet(f"color: {_th_graphite()};")
         lay.addWidget(self._status_lbl)
+        lay.addSpacing(16)
 
         lay.addWidget(VDivider(), 0)
         lay.addSpacing(12)
@@ -1563,6 +1797,7 @@ class LinkInputPanel(QFrame):
     account_changed = pyqtSignal(str)
     quota_toggled = pyqtSignal(bool)
     clear_history_requested = pyqtSignal()
+    anon_mode_changed = pyqtSignal(bool)
 
     _CLEAR_SENTINEL = "__clear_history__"
 
@@ -1602,7 +1837,7 @@ class LinkInputPanel(QFrame):
         self._recent_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._recent_btn.setToolTip("Show recent Drive links")
         self._recent_btn.clicked.connect(self._link_combo.showPopup)
-        self._recent_btn.setVisible(False)
+        self._recent_btn.setEnabled(False)
         r1.addWidget(self._recent_btn)
 
         self._browse_btn = QPushButton("Browse Drive…")
@@ -1611,6 +1846,26 @@ class LinkInputPanel(QFrame):
         self._browse_btn.clicked.connect(lambda: self.browse_requested.emit())
         r1.addWidget(self._browse_btn)
         root.addLayout(r1)
+
+        # Row 1.5 — anonymous mode toggle (always visible).
+        r_anon = QHBoxLayout()
+        r_anon.setSpacing(6)
+        self._anon_toggle = KToggle(on=cfg.get("anonymous_mode_enabled", False))
+        self._anon_toggle.toggled.connect(self._on_anon_toggled)
+        r_anon.addWidget(self._anon_toggle)
+        self._anon_lbl = QLabel("Anonymous mode")
+        self._anon_lbl.setFont(F_BODY(11))
+        self._anon_lbl.setStyleSheet(f"color: {_th_stone()};")
+        r_anon.addWidget(self._anon_lbl)
+        r_anon.addStretch()
+        root.addLayout(r_anon)
+        self._anon_sub = QLabel(
+            "Single public files only — best effort, not guaranteed. "
+            "Folders need an account.")
+        self._anon_sub.setFont(F_LABEL(10))
+        self._anon_sub.setStyleSheet(f"color: {_th_stone()};")
+        self._anon_sub.setVisible(cfg.get("anonymous_mode_enabled", False))
+        root.addWidget(self._anon_sub)
 
         # Row 2 — destination, account, quota toggle, actions.
         r2 = QHBoxLayout()
@@ -1694,6 +1949,9 @@ class LinkInputPanel(QFrame):
         self._save_to_lbl.setStyleSheet(f"color: {g};")
         self._acct_lbl.setStyleSheet(f"color: {g};")
         self._quota_lbl.setStyleSheet(f"color: {g};")
+        s = _th_stone()
+        self._anon_lbl.setStyleSheet(f"color: {s};")
+        self._anon_sub.setStyleSheet(f"color: {s};")
 
     def refresh_history(self, history: list) -> None:
         """Repopulate the dropdown with recent history items."""
@@ -1714,7 +1972,7 @@ class LinkInputPanel(QFrame):
         self._link_combo.lineEdit().setText(current_text)
         self._link_combo.setCurrentIndex(-1)
         self._link_combo.blockSignals(False)
-        self._recent_btn.setVisible(bool(history))
+        self._recent_btn.setEnabled(bool(history))
 
     def clear_link(self):
         self._link_combo.lineEdit().clear()
@@ -1722,6 +1980,17 @@ class LinkInputPanel(QFrame):
 
     def set_link(self, text: str):
         self._link_combo.lineEdit().setText(text)
+
+    def is_anon_mode(self) -> bool:
+        return self._anon_toggle.is_on()
+
+    def set_anon_mode(self, on: bool):
+        self._anon_toggle.set(on)
+        self._anon_sub.setVisible(on)
+
+    def _on_anon_toggled(self, on: bool):
+        self._anon_sub.setVisible(on)
+        self.anon_mode_changed.emit(on)
 
     def _set_dest_label(self, path: str):
         short = path if len(path) <= 48 else "…" + path[-46:]
@@ -2339,6 +2608,7 @@ class App(QMainWindow):
         self._panel.account_changed.connect(self._on_account_changed)
         self._panel.quota_toggled.connect(self._on_quota_toggled)
         self._panel.clear_history_requested.connect(self._on_clear_history)
+        self._panel.anon_mode_changed.connect(self._on_anon_mode_changed)
         root.addWidget(self._panel)
 
         self._queue_panel = QueuePanel(app=self)
@@ -2468,6 +2738,18 @@ class App(QMainWindow):
                 "Could not find a Google Drive file or folder ID in:\n\n"
                 f"{text}\n\nPaste a Drive link or an ID.")
             return
+
+        if self._panel.is_anon_mode():
+            if parsed.kind == KIND_FOLDER:
+                QMessageBox.information(
+                    self, "Folder Not Supported",
+                    "Folder downloads require a connected Google account.\n\n"
+                    "Connect an account in Accounts, or paste a single-file link.")
+                return
+            self._panel.clear_link()
+            self._resolve_anonymous(parsed.file_id, parsed.resource_key, url=text)
+            return
+
         if not self._panel.current_account_id():
             QMessageBox.warning(self, "No Account",
                                 "Connect a Google Drive account first.")
@@ -2487,6 +2769,18 @@ class App(QMainWindow):
             self._cfg.get("workspace_export_enabled", True), preview,
             self._progress_queue, url=url)
         threading.Thread(target=worker.run, daemon=True).start()
+
+    def _resolve_anonymous(self, file_id: str, resource_key, url: str = ""):
+        dest = self._cfg.get("destination_dir") or str(Path.home() / "Downloads")
+        token = str(uuid.uuid4())
+        self._titlebar.update_status("Checking public link…", dot_color=TEAL)
+        worker = AnonResolveWorker(token, file_id, resource_key, dest,
+                                   self._progress_queue, url=url)
+        threading.Thread(target=worker.run, daemon=True).start()
+
+    def _on_anon_mode_changed(self, on: bool):
+        self._cfg["anonymous_mode_enabled"] = on
+        config.save(self._cfg)
 
     # ── Progress polling ──────────────────────────────────────────────────────────
     def _poll_progress(self):
@@ -2529,7 +2823,11 @@ class App(QMainWindow):
 
     # ── Resolve → queue ───────────────────────────────────────────────────────────
     def _handle_resolve_done(self, payload: dict):
-        self._init_drive()  # reset titlebar status
+        if payload.get("is_anonymous"):
+            self._titlebar.update_status("Downloading…", _th_stone(),
+                                         dot_color=_th_stone())
+        else:
+            self._init_drive()  # reset titlebar status
         # Record resolved item in history using the real Drive name.
         if payload.get("file_id") and payload.get("group_name"):
             config.add_history_entry(self._cfg, {
@@ -2636,11 +2934,16 @@ class App(QMainWindow):
             if entry.id in self._active_workers:
                 continue
             stop = threading.Event()
-            worker = DownloadWorker(
-                entry, self._state, self._progress_queue, stop, self._bucket,
-                quota_fallback=self._cfg.get("quota_fallback_enabled", True),
-                quota_cleanup=self._cfg.get("quota_fallback_cleanup", True),
-                verify=self._cfg.get("verify_checksums", True))
+            if entry.is_anonymous:
+                worker = AnonDownloadWorker(
+                    entry, self._state, self._progress_queue, stop, self._bucket,
+                    verify=self._cfg.get("verify_checksums", True))
+            else:
+                worker = DownloadWorker(
+                    entry, self._state, self._progress_queue, stop, self._bucket,
+                    quota_fallback=self._cfg.get("quota_fallback_enabled", True),
+                    quota_cleanup=self._cfg.get("quota_fallback_cleanup", True),
+                    verify=self._cfg.get("verify_checksums", True))
             t = threading.Thread(target=worker.run, daemon=True)
             self._active_workers[entry.id] = (t, stop)
             self._call_file_row(entry.id, "set_downloading")

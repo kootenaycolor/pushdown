@@ -16,9 +16,11 @@ macOS 26.
 
 import hashlib
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+from urllib.parse import unquote as _url_unquote
 
 import requests as _requests
 from google.auth.transport.requests import AuthorizedSession
@@ -37,6 +39,10 @@ WORKSPACE_PREFIX = "application/vnd.google-apps."
 # 1 MB read chunks: responsive progress, stop-checks, and bandwidth throttling.
 CHUNK_SIZE = 1 * 1024 * 1024
 _HTTP_TIMEOUT = (30, 300)  # (connect, read) seconds for streaming
+
+# Anonymous (no-OAuth) download endpoint — the usercontent host is more reliable
+# than the older drive.google.com/uc endpoint for public files.
+ANON_DOWNLOAD_URL = "https://drive.usercontent.google.com/download"
 
 MAX_RETRIES = 5
 RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -93,6 +99,11 @@ class TransientHTTPError(Exception):
     def __init__(self, status: int, message: str = ""):
         super().__init__(message or f"HTTP {status}")
         self.status = status
+
+
+class AnonDownloadBlocked(Exception):
+    """File is not publicly shared or Google blocked the anonymous download.
+    Not retryable — the user must connect a Google account."""
 
 
 # ── Service builders (delegate to the account manager) ──────────────────────────
@@ -617,3 +628,118 @@ def verify_file(path: str, expected_size: int = 0,
         if actual_md5 != expected_md5:
             return False, f"md5 mismatch: {actual_md5} != {expected_md5}"
     return True, ""
+
+
+# ── Anonymous (public-file) download ─────────────────────────────────────────────
+
+def parse_content_disposition(header: str) -> Optional[str]:
+    """Extract filename from a Content-Disposition header value.
+
+    Handles RFC 5987 extended parameters (filename*=charset'lang'encoded) and
+    plain quoted/unquoted filename= values. Returns None when no name is found.
+    """
+    if not header:
+        return None
+    # RFC 5987 extended value: filename*=charset'language'percent-encoded-name
+    m = re.search(r"filename\*\s*=\s*(?:[^']*'[^']*')?(.*)", header, re.IGNORECASE)
+    if m:
+        name = _url_unquote(m.group(1).strip().strip('"'))
+        if name:
+            return name
+    # Plain quoted: filename="some name.pdf"
+    m = re.search(r'filename\s*=\s*"([^"]+)"', header, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    # Plain unquoted: filename=some_name.pdf
+    m = re.search(r'filename\s*=\s*([^\s;]+)', header, re.IGNORECASE)
+    if m:
+        name = m.group(1).strip().strip('"')
+        return name if name else None
+    return None
+
+
+def download_anonymous(file_id: str, partial_path: str,
+                       resource_key: Optional[str] = None,
+                       progress_cb: Optional[ProgressCb] = None,
+                       stop_event=None,
+                       bucket: Optional[TokenBucket] = None) -> int:
+    """Download a public Google Drive file without OAuth credentials.
+
+    Uses the usercontent host with confirm=t (same approach as gdown). Streams
+    in chunks, honours Range-based resume, respects the global bandwidth bucket.
+
+    Returns total bytes written to partial_path. Raises:
+      AnonDownloadBlocked — file not public or Google blocked the request (not retryable)
+      TransientHTTPError  — 429/5xx (retryable by the caller)
+      StopRequested       — stop_event was set mid-download
+      requests.HTTPError  — other unrecoverable HTTP error
+    """
+    disk_size = os.path.getsize(partial_path) if os.path.exists(partial_path) else 0
+
+    params: dict = {"id": file_id, "export": "download", "confirm": "t"}
+    req_headers: dict[str, str] = {}
+    if resource_key:
+        params["resourcekey"] = resource_key
+        req_headers["X-Goog-Drive-Resource-Keys"] = f"{file_id}/{resource_key}"
+    if disk_size > 0:
+        req_headers["Range"] = f"bytes={disk_size}-"
+
+    session = _requests.Session()
+    resp = session.get(ANON_DOWNLOAD_URL, params=params, headers=req_headers,
+                       stream=True, timeout=_HTTP_TIMEOUT)
+
+    # Hard failures: not public / blocked
+    if resp.status_code == 403:
+        resp.close()
+        raise AnonDownloadBlocked(f"HTTP 403 — file not publicly shared or blocked")
+
+    ct = resp.headers.get("Content-Type", "")
+    if "text/html" in ct:
+        resp.close()
+        raise AnonDownloadBlocked(
+            "Google returned an HTML page instead of file bytes — "
+            "the file is not publicly shared or requires sign-in")
+
+    # Already complete (Range not satisfiable → server has nothing beyond disk_size)
+    if resp.status_code == 416:
+        resp.close()
+        return disk_size
+
+    if resp.status_code not in (200, 206):
+        text = resp.text[:200]
+        status = resp.status_code
+        resp.close()
+        if status in RETRY_STATUS_CODES:
+            raise TransientHTTPError(status, f"HTTP {status}: {text}")
+        raise _requests.HTTPError(f"HTTP {status}: {text}")
+
+    # 200 when we sent Range → server ignored it; restart cleanly from 0.
+    # 206 → genuine resume; append from disk_size.
+    append = (resp.status_code == 206 and disk_size > 0)
+    mode = "r+b" if (append and os.path.exists(partial_path)) else "wb"
+    written = disk_size if append else 0
+
+    with open(partial_path, mode) as f:
+        if append:
+            f.seek(disk_size)
+        else:
+            f.truncate(0)
+        try:
+            for chunk in resp.iter_content(chunk_size=CHUNK_SIZE):
+                if stop_event is not None and stop_event.is_set():
+                    f.flush()
+                    os.fsync(f.fileno())
+                    raise StopRequested()
+                if not chunk:
+                    continue
+                if bucket is not None:
+                    bucket.consume(len(chunk), stop_event=stop_event)
+                f.write(chunk)
+                written += len(chunk)
+                if progress_cb:
+                    progress_cb(written)
+            f.flush()
+            os.fsync(f.fileno())
+        finally:
+            resp.close()
+    return written

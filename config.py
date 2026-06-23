@@ -43,6 +43,8 @@ DEFAULTS = {
     # Recent Drive links/items. Each entry: {display_name, kind, file_id,
     # resource_key, url, account_id, added_at, last_used_at}.
     "link_history": [],
+    # When True, single public files can be downloaded without a connected account.
+    "anonymous_mode_enabled": False,
 }
 
 
