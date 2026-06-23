@@ -102,6 +102,12 @@ You need a `credentials.json` from Google Cloud Console.
 
 > The Drive API is free for personal use. No billing required.
 
+### Shared accounts with Uplift
+
+Downpush and Uplift share the same account store (`~/.drive-accounts/`). An
+account added in either app is immediately available in the other — no need to
+sign in twice.
+
 ### Credential storage
 
 Downpush stores OAuth tokens in **local files by default** — not the macOS
