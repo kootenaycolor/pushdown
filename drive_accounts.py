@@ -5,20 +5,20 @@
 # ─────────────────────────────────────────────────────────────────────────────
 """Named Google Drive accounts for Downpush.
 
-Storage layout (preferred — Keychain available):
-  ~/.downpush-accounts/index.json          — account list (id, name, email) — not sensitive
-  ~/.downpush-accounts/.token_cache.json   — token cache (chmod 600), refreshed from Keychain weekly
-  macOS Keychain "downpush-drive-accounts"  key=account_id  — credentials.json content
-  macOS Keychain "downpush-drive-tokens"    key=account_id  — OAuth token JSON (source of truth)
-
-Storage layout (fallback — Keychain unavailable):
+Default storage layout (local files, no Keychain):
+  ~/.downpush-accounts/index.json                    — account list (id, name, email) — not sensitive
+  ~/.downpush-accounts/.token_cache.json             — token cache (chmod 600)
   ~/.downpush/accounts/<account_id>/token.json       — OAuth token JSON (chmod 600)
   ~/.downpush/accounts/<account_id>/credentials.json — OAuth client credentials (chmod 600)
 
-Downpush always tries Keychain first. If a keyring operation fails (e.g. macOS
-sandbox restrictions, missing entitlements, or error -25244), it falls back to
-the local file paths above and logs a warning. Both fallback files must be
-treated like passwords — never commit them to source control.
+Optional Keychain backend (set DOWNPUSH_USE_KEYCHAIN=1):
+  macOS Keychain "downpush-drive-accounts"  key=account_id  — credentials.json content
+  macOS Keychain "downpush-drive-tokens"    key=account_id  — OAuth token JSON
+
+By default Downpush does NOT touch the macOS Keychain. Unsigned / dev Python
+apps receive error -25244 from the Security framework, which previously surfaced
+as a fatal dialog. Local files are chmod 600 and written atomically; treat them
+like passwords — never commit or share them.
 """
 
 import json
@@ -133,10 +133,13 @@ def has_token(account_id: str) -> bool:
     disk = _read_disk_cache()
     if account_id in disk:
         return True
-    return bool(
-        keyring.get_password(TOKEN_KEYRING_SERVICE, account_id)
-        or token_path(account_id).exists()
-    )
+    if _keychain_enabled():
+        try:
+            if keyring.get_password(TOKEN_KEYRING_SERVICE, account_id):
+                return True
+        except Exception:
+            pass
+    return _fallback_token_path(account_id).exists() or token_path(account_id).exists()
 
 
 def get_account(account_id: str) -> dict | None:
@@ -242,29 +245,37 @@ def _atomic_secret_write(path: Path, content: str) -> None:
     os.replace(tmp, path)
 
 
+def _keychain_enabled() -> bool:
+    """Return True only when the user explicitly opts in via env var."""
+    return os.environ.get("DOWNPUSH_USE_KEYCHAIN", "").lower() in {"1", "true", "yes"}
+
+
 def _keyring_set(service: str, key: str, value: str, fallback_path: Path) -> None:
-    """Try Keychain; on failure write to fallback_path and log a warning."""
-    try:
-        keyring.set_password(service, key, value)
-    except Exception as exc:
-        _log.warning(
-            "Keychain unavailable (%s), using local credential file fallback: %s",
-            exc, fallback_path,
-        )
-        _atomic_secret_write(fallback_path, value)
+    """Write to Keychain if opted in; otherwise write directly to fallback_path."""
+    if _keychain_enabled():
+        try:
+            keyring.set_password(service, key, value)
+            return
+        except Exception as exc:
+            _log.warning(
+                "Keychain unavailable (%s), using local credential file: %s",
+                exc, fallback_path,
+            )
+    _atomic_secret_write(fallback_path, value)
 
 
 def _keyring_get(service: str, key: str, fallback_path: Path) -> str | None:
-    """Try Keychain; on failure or empty result try fallback_path."""
-    try:
-        value = keyring.get_password(service, key)
-        if value:
-            return value
-    except Exception as exc:
-        _log.warning(
-            "Keychain read failed (%s), trying local credential file: %s",
-            exc, fallback_path,
-        )
+    """Read from Keychain if opted in; otherwise read directly from fallback_path."""
+    if _keychain_enabled():
+        try:
+            value = keyring.get_password(service, key)
+            if value:
+                return value
+        except Exception as exc:
+            _log.warning(
+                "Keychain read failed (%s), trying local credential file: %s",
+                exc, fallback_path,
+            )
     if fallback_path.exists():
         try:
             return fallback_path.read_text()
@@ -274,11 +285,12 @@ def _keyring_get(service: str, key: str, fallback_path: Path) -> str | None:
 
 
 def _keyring_delete(service: str, key: str, fallback_path: Path) -> None:
-    """Remove Keychain entry and fallback file; silently ignore missing."""
-    try:
-        keyring.delete_password(service, key)
-    except Exception:
-        pass
+    """Remove Keychain entry (if opted in) and fallback file; silently ignore missing."""
+    if _keychain_enabled():
+        try:
+            keyring.delete_password(service, key)
+        except Exception:
+            pass
     try:
         fallback_path.unlink(missing_ok=True)
         # Remove the per-account dir if now empty.
