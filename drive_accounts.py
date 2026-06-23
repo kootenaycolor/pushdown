@@ -3,7 +3,7 @@
 # immediately visible in the other. Storage paths and Keychain service names
 # are intentionally identical to Uplift's drive_accounts.py.
 # ─────────────────────────────────────────────────────────────────────────────
-"""Named Google Drive accounts for Downpush.
+"""Named Google Drive accounts for Pushdown.
 
 Account store is SHARED with Uplift — adding an account in either app makes it
 available in the other automatically.
@@ -11,17 +11,17 @@ available in the other automatically.
 Default storage layout (local files, no Keychain):
   ~/.drive-accounts/index.json                       — account list (id, name, email) — not sensitive
   ~/.drive-accounts/.token_cache.json                — token cache (chmod 600, shared with Uplift)
-  ~/.downpush/accounts/<account_id>/token.json       — OAuth token JSON (chmod 600, Downpush-only fallback)
-  ~/.downpush/accounts/<account_id>/credentials.json — OAuth client credentials (chmod 600, Downpush-only fallback)
+  ~/.pushdown/accounts/<account_id>/token.json       — OAuth token JSON (chmod 600, Pushdown-only fallback)
+  ~/.pushdown/accounts/<account_id>/credentials.json — OAuth client credentials (chmod 600, Pushdown-only fallback)
 
-Optional Keychain backend (set DOWNPUSH_USE_KEYCHAIN=1):
+Optional Keychain backend (set PUSHDOWN_USE_KEYCHAIN=1):
   macOS Keychain "kootenay-drive-accounts"  key=account_id  — credentials.json content (same as Uplift)
   macOS Keychain "kootenay-drive-tokens"    key=account_id  — OAuth token JSON (same as Uplift)
 
-By default Downpush does NOT touch the macOS Keychain. Unsigned / dev Python
+By default Pushdown does NOT touch the macOS Keychain. Unsigned / dev Python
 apps receive error -25244 from the Security framework, which previously surfaced
 as a fatal dialog. Tokens are read from the shared disk cache (written by Uplift)
-or from Downpush-specific fallback files. All token files are chmod 600 and
+or from Pushdown-specific fallback files. All token files are chmod 600 and
 written atomically; treat them like passwords — never commit or share them.
 """
 
@@ -84,9 +84,9 @@ def _build_service(creds: Credentials):
 ACCOUNTS_DIR = Path.home() / ".drive-accounts"
 INDEX_PATH = ACCOUNTS_DIR / "index.json"
 
-# Downpush-specific fallback files (used when Keychain is unavailable).
-# Uplift doesn't write here; this is Downpush's private token store.
-FALLBACK_DIR = Path.home() / ".downpush" / "accounts"
+# Pushdown-specific fallback files (used when Keychain is unavailable).
+# Uplift doesn't write here; this is Pushdown's private token store.
+FALLBACK_DIR = Path.home() / ".pushdown" / "accounts"
 
 # Full drive scope: required so the quota-copy fallback (files.copy into the
 # user's own Drive) works. Downloading link-shared files you don't own also
@@ -97,7 +97,7 @@ SCOPES = ["https://www.googleapis.com/auth/drive"]
 KEYRING_SERVICE = "kootenay-drive-accounts"    # credentials.json
 TOKEN_KEYRING_SERVICE = "kootenay-drive-tokens"  # OAuth token JSON
 
-# Shared disk cache — Uplift writes here too, so Downpush can read Uplift tokens without Keychain.
+# Shared disk cache — Uplift writes here too, so Pushdown can read Uplift tokens without Keychain.
 DISK_CACHE_PATH = ACCOUNTS_DIR / ".token_cache.json"
 DISK_CACHE_MAX_AGE = 7 * 24 * 3600  # re-read Keychain after 7 days
 
@@ -255,7 +255,7 @@ def _atomic_secret_write(path: Path, content: str) -> None:
 
 def _keychain_enabled() -> bool:
     """Return True only when the user explicitly opts in via env var."""
-    return os.environ.get("DOWNPUSH_USE_KEYCHAIN", "").lower() in {"1", "true", "yes"}
+    return os.environ.get("PUSHDOWN_USE_KEYCHAIN", "").lower() in {"1", "true", "yes"}
 
 
 def _keyring_set(service: str, key: str, value: str, fallback_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""macOS desktop notifications for Downpush.
+"""macOS desktop notifications for Pushdown.
 
 Best-effort: tries pyobjc's UserNotifications/NSUserNotification, then falls back
 to `osascript`. Never raises — a failed notification must not break a download.

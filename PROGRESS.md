@@ -1,4 +1,4 @@
-# Downpush — Progress
+# Pushdown — Progress
 
 _Last updated: 2026-06-22, autonomous build session._
 
@@ -35,7 +35,7 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   106 passed
 
 ### State (`state.py`)
 - `DownloadEntry` + `StateManager`, atomic JSON persistence to
-  `~/.downpush-state.json`, dedupe by destination path, group progress, resume-friendly
+  `~/.pushdown-state.json`, dedupe by destination path, group progress, resume-friendly
   restore. Path resolved at call time so tests isolate cleanly.
 
 ### Links (`links.py`)
@@ -84,7 +84,7 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   106 passed
   only but forbids the copy.
 - **Local partial file is authoritative for resume** (inverse of Uplift querying the
   server). Simpler and robust across restarts.
-- **Independent storage** from Uplift: `~/.downpush-*` files and `downpush-*` Keychain
+- **Independent storage** from Uplift: `~/.pushdown-*` files and `pushdown-*` Keychain
   services, so the siblings never collide. (They share the same scope, so accounts
   *could* be shared, but keeping them separate is cleaner.)
 - **One tile per download action**, grouped by `job_id`; folder trees become many
@@ -109,6 +109,6 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   106 passed
 ---
 
 ## Possible follow-ups (not blocking)
-- A persistent in-app log viewer (currently logs to `~/.downpush-log.txt`).
+- A persistent in-app log viewer (currently logs to `~/.pushdown-log.txt`).
 - Menu-bar / background-running mode like Uplift's tray (currently a normal window).
 - `--dmg` portable build with bundled Python (build.sh covers the dev `.app`).

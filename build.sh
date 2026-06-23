@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Downpush.app for macOS (sibling of Uplift's build.sh).
+# Build Pushdown.app for macOS (sibling of Uplift's build.sh).
 #
 # Uses system Python for dev builds; bundles a complete Python framework into
 # the DMG so the receiving machine needs nothing pre-installed.
@@ -18,8 +18,8 @@ for arg in "$@"; do
   [ "$arg" = "--dmg" ] && MAKE_DMG=1
 done
 
-APP_NAME="Downpush"
-BUNDLE_ID="com.kootenaycolor.downpush"
+APP_NAME="Pushdown"
+BUNDLE_ID="com.kootenaycolor.pushdown"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DIST="$SCRIPT_DIR/dist/$APP_NAME.app"
 
@@ -69,7 +69,7 @@ int main(int argc, char *argv[]) {
     char exec_path[4096];
     uint32_t size = sizeof(exec_path);
     if (_NSGetExecutablePath(exec_path, &size) != 0) {
-        fprintf(stderr, "Downpush: could not resolve executable path\n");
+        fprintf(stderr, "Pushdown: could not resolve executable path\n");
         return 1;
     }
     char *slash = strrchr(exec_path, '/');
@@ -98,7 +98,7 @@ int main(int argc, char *argv[]) {
 
     wchar_t prog[4096];
     mbstowcs(prog, exec_path, 4096);
-    wcscat(prog, L"/Downpush");
+    wcscat(prog, L"/Pushdown");
     PyConfig_SetString(&cfg, &cfg.program_name, prog);
 
     PyConfig_SetBytesString(&cfg, &cfg.run_filename, main_py);
@@ -115,7 +115,7 @@ int main(int argc, char *argv[]) {
 
     FILE *fp = fopen(main_py, "r");
     if (!fp) {
-        fprintf(stderr, "Downpush: cannot open %s\n", main_py);
+        fprintf(stderr, "Pushdown: cannot open %s\n", main_py);
         return 1;
     }
     int rc = PyRun_SimpleFile(fp, main_py);
@@ -139,8 +139,8 @@ install_name_tool \
   "$DIST/Contents/MacOS/$APP_NAME"
 
 # ── App icon ────────────────────────────────────────────────────────────────
-if [ -f "$SCRIPT_DIR/design/downpush.icns" ]; then
-  cp "$SCRIPT_DIR/design/downpush.icns" "$DIST/Contents/Resources/AppIcon.icns"
+if [ -f "$SCRIPT_DIR/design/pushdown.icns" ]; then
+  cp "$SCRIPT_DIR/design/pushdown.icns" "$DIST/Contents/Resources/AppIcon.icns"
 fi
 
 # ── Source files ────────────────────────────────────────────────────────────

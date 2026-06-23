@@ -1,6 +1,6 @@
-"""Persistent configuration for Downpush.
+"""Persistent configuration for Pushdown.
 
-Saved to ~/.downpush-config.json so the last-used destination folder, active
+Saved to ~/.pushdown-config.json so the last-used destination folder, active
 account, and behavioural toggles persist across launches.
 """
 
@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-CONFIG_PATH = Path.home() / ".downpush-config.json"
+CONFIG_PATH = Path.home() / ".pushdown-config.json"
 
 # Bounds for the concurrency cap exposed in Settings.
 MIN_CONCURRENT = 1
@@ -23,8 +23,8 @@ MAX_HISTORY = 25
 
 DEFAULTS = {
     "active_drive_account_id": "",
-    # Where downloads land. Defaults to ~/Downloads/Downpush.
-    "destination_dir": str(Path.home() / "Downloads" / "Downpush"),
+    # Where downloads land. Defaults to ~/Downloads/Pushdown.
+    "destination_dir": str(Path.home() / "Downloads" / "Pushdown"),
     "last_browse_dir": str(Path.home() / "Downloads"),
     # Quota-exceeded fallback (files.copy into my Drive, then download the copy).
     "quota_fallback_enabled": True,

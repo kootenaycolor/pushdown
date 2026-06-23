@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Downpush — download files and folder trees from Google Drive to local disk.
+"""Pushdown — download files and folder trees from Google Drive to local disk.
 
 The inverse of Uplift. Mirrors its PyQt6 design system, worker/queue threading,
 and persistent transfer-state machine — pointed the other direction.
@@ -165,9 +165,9 @@ def _th_surface2_glass() -> str: return SURFACE2_GLASS_DARK if _IS_DARK else SUR
 
 
 def _load_theme_overrides() -> None:
-    """Load color/glass overrides: ~/.uplift-theme.json first, then ~/.downpush-theme.json."""
+    """Load color/glass overrides: ~/.uplift-theme.json first, then ~/.pushdown-theme.json."""
     data: dict = {}
-    for fname in (".uplift-theme.json", ".downpush-theme.json"):
+    for fname in (".uplift-theme.json", ".pushdown-theme.json"):
         p = Path.home() / fname
         if p.exists():
             try:
@@ -212,7 +212,7 @@ def _load_theme_overrides() -> None:
 
 _load_theme_overrides()
 
-LOG_PATH = Path.home() / ".downpush-log.txt"
+LOG_PATH = Path.home() / ".pushdown-log.txt"
 
 
 def _c(hex_str: str) -> QColor:
@@ -926,7 +926,7 @@ class TitleBar(QFrame):
         lay.setContentsMargins(16, 0, 20, 0)
         lay.setSpacing(0)
 
-        self._wordmark = wordmark = QLabel("DOWNPUSH")
+        self._wordmark = wordmark = QLabel("PUSHDOWN")
         wordmark.setFont(F_WORDMARK())
         wordmark.setStyleSheet(f"color: {_th_ink()};")
         lay.addWidget(wordmark)
@@ -2288,7 +2288,7 @@ class SettingsDialog(QDialog):
 class App(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Downpush")
+        self.setWindowTitle("Pushdown")
         self.resize(1000, 760)
         self.setMinimumSize(840, 560)
 
@@ -2736,7 +2736,7 @@ class App(QMainWindow):
         msg = f"{done} file(s) downloaded"
         if failed:
             msg += f", {failed} failed"
-        notify.notify("Downpush", msg, subtitle=group_name or "")
+        notify.notify("Pushdown", msg, subtitle=group_name or "")
 
     def _remove_tile(self, job_id: str):
         # Stop any running workers in this tile, then drop entries + tile.
@@ -2894,10 +2894,10 @@ class App(QMainWindow):
         if n > 0:
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Question)
-            box.setWindowTitle("Quit Downpush?")
+            box.setWindowTitle("Quit Pushdown?")
             box.setText(f"{n} download(s) are still in progress.")
             box.setInformativeText("They'll resume from where they stopped next "
-                                   "time you open Downpush. Quit now?")
+                                   "time you open Pushdown. Quit now?")
             box.setStandardButtons(QMessageBox.StandardButton.Cancel
                                    | QMessageBox.StandardButton.Yes)
             box.setDefaultButton(QMessageBox.StandardButton.Cancel)
@@ -2935,10 +2935,10 @@ def _fix_macos_app_name(name: str) -> None:
 
 if __name__ == "__main__":
     import sys
-    _fix_macos_app_name("Downpush")
+    _fix_macos_app_name("Pushdown")
     app = QApplication(sys.argv)
-    app.setApplicationName("Downpush")
-    app.setApplicationDisplayName("Downpush")
+    app.setApplicationName("Pushdown")
+    app.setApplicationDisplayName("Pushdown")
     try:
         from AppKit import NSApplication, NSApplicationActivationPolicyRegular
         NSApplication.sharedApplication().setActivationPolicy_(

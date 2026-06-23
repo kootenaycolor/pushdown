@@ -1,6 +1,6 @@
 """Tests for drive_accounts.py credential storage.
 
-All paths are redirected to tmp_path — no real ~/.downpush is ever touched.
+All paths are redirected to tmp_path — no real ~/.pushdown is ever touched.
 """
 
 import json
@@ -23,7 +23,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(da, "DISK_CACHE_PATH", tmp_path / "accounts-dir" / ".token_cache.json")
     monkeypatch.setattr(da, "FALLBACK_DIR", tmp_path / "fallback")
     # Ensure Keychain is off by default in tests.
-    monkeypatch.delenv("DOWNPUSH_USE_KEYCHAIN", raising=False)
+    monkeypatch.delenv("PUSHDOWN_USE_KEYCHAIN", raising=False)
     # Clear in-memory token cache between tests.
     with da._token_cache_lock:
         da._token_cache.clear()
@@ -39,13 +39,13 @@ def _fake_creds(token_json: str):
 # ── _keychain_enabled ─────────────────────────────────────────────────────────
 
 def test_keychain_disabled_by_default(monkeypatch):
-    monkeypatch.delenv("DOWNPUSH_USE_KEYCHAIN", raising=False)
+    monkeypatch.delenv("PUSHDOWN_USE_KEYCHAIN", raising=False)
     assert da._keychain_enabled() is False
 
 
 @pytest.mark.parametrize("val", ["1", "true", "yes", "TRUE", "YES"])
 def test_keychain_enabled_by_env(monkeypatch, val):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", val)
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", val)
     assert da._keychain_enabled() is True
 
 
@@ -66,7 +66,7 @@ def test_keyring_set_default_writes_file_not_keychain(tmp_path, monkeypatch):
 # ── _keyring_set: opt-in Keychain ─────────────────────────────────────────────
 
 def test_keyring_set_keychain_called_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", "1")
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", "1")
     saved = {}
     monkeypatch.setattr(da.keyring, "set_password",
                         lambda svc, key, val: saved.__setitem__((svc, key), val))
@@ -77,7 +77,7 @@ def test_keyring_set_keychain_called_when_enabled(tmp_path, monkeypatch):
 
 
 def test_keyring_set_keychain_error_falls_back_to_file(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", "1")
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", "1")
     monkeypatch.setattr(da.keyring, "set_password",
                         lambda *a: (_ for _ in ()).throw(OSError("(-25244)")))
     fallback = tmp_path / "fallback" / "acct1" / "token.json"
@@ -108,7 +108,7 @@ def test_keyring_get_default_returns_none_when_file_missing(tmp_path, monkeypatc
 # ── _keyring_get: opt-in Keychain ─────────────────────────────────────────────
 
 def test_keyring_get_keychain_returns_value_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", "1")
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", "1")
     monkeypatch.setattr(da.keyring, "get_password", lambda svc, key: "from-keychain")
     fallback = tmp_path / "never.json"
     assert da._keyring_get("svc", "k", fallback) == "from-keychain"
@@ -116,7 +116,7 @@ def test_keyring_get_keychain_returns_value_when_enabled(tmp_path, monkeypatch):
 
 
 def test_keyring_get_keychain_error_reads_file_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", "1")
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", "1")
     monkeypatch.setattr(da.keyring, "get_password",
                         lambda *a: (_ for _ in ()).throw(OSError("Keychain error")))
     fallback = tmp_path / "token.json"
@@ -138,7 +138,7 @@ def test_keyring_delete_default_removes_file_not_keychain(tmp_path, monkeypatch)
 
 
 def test_keyring_delete_keychain_called_when_enabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNPUSH_USE_KEYCHAIN", "1")
+    monkeypatch.setenv("PUSHDOWN_USE_KEYCHAIN", "1")
     deleted = []
     monkeypatch.setattr(da.keyring, "delete_password",
                         lambda svc, key: deleted.append((svc, key)))

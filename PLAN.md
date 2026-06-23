@@ -1,7 +1,7 @@
-# Downpush — Architecture & Plan
+# Pushdown — Architecture & Plan
 
-Downpush is the inverse of **Uplift**. Where Uplift uploads local folders to Google
-Drive, Downpush **downloads** files and whole folder trees *from* Drive to local disk —
+Pushdown is the inverse of **Uplift**. Where Uplift uploads local folders to Google
+Drive, Pushdown **downloads** files and whole folder trees *from* Drive to local disk —
 including from links shared with you or made public by someone else.
 
 It mirrors Uplift's architecture, module boundaries, naming, threading model, and
@@ -17,11 +17,11 @@ visual design so the two apps feel like siblings.
 | `drive.py` | Drive API wrappers, streaming **download** engine, folder planner, quota fallback | `drive.py` |
 | `drive_accounts.py` | Multi-account OAuth desktop flow, Keychain credential storage | `drive_accounts.py` |
 | `state.py` | `StateManager`, `DownloadEntry`, persistence of resume progress | `state.py` |
-| `config.py` | Persistent settings (`~/.downpush-config.json`) | `config.py` |
+| `config.py` | Persistent settings (`~/.pushdown-config.json`) | `config.py` |
 | `links.py` | Parse Drive IDs + resource keys from pasted URLs | *(new)* |
 | `notify.py` | macOS desktop notifications | *(new)* |
 
-State/config/keychain use `downpush`-namespaced paths so the two apps never collide.
+State/config/keychain use `pushdown`-namespaced paths so the two apps never collide.
 
 ---
 
@@ -40,11 +40,11 @@ State/config/keychain use `downpush`-namespaced paths so the two apps never coll
 ## Resume model (the headline feature) — inverse of Uplift's resumable upload
 
 Uplift persists `resumable_uri` + `resumable_progress` and queries the *server* for the
-confirmed byte count. Downpush inverts this: the **local partial file is authoritative**.
+confirmed byte count. Pushdown inverts this: the **local partial file is authoritative**.
 
 1. Stream `files.get(alt=media)` with `requests` (`AuthorizedSession`), `stream=True`.
 2. Write to `…/<name>.part` opened in append mode.
-3. Persist `bytes_downloaded` per item to `~/.downpush-state.json` after each flush.
+3. Persist `bytes_downloaded` per item to `~/.pushdown-state.json` after each flush.
 4. On resume (even after full app restart): read the actual `.part` size on disk → send
    `Range: bytes=<size>-`. Server returns `206 Partial Content` → append. If the server
    returns `200` (ignored Range) we truncate and restart cleanly. `416` → already complete.

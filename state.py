@@ -1,6 +1,6 @@
-"""Download state persistence for Downpush.
+"""Download state persistence for Pushdown.
 
-Saved atomically to ~/.downpush-state.json so downloads survive crashes and full
+Saved atomically to ~/.pushdown-state.json so downloads survive crashes and full
 app restarts. The inverse of Uplift's upload state: instead of a resumable upload
 URI + server-confirmed byte count, we persist `bytes_downloaded` per item and the
 partial local file (`<name>.part`) is the authoritative resume source.
@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-STATE_PATH = Path.home() / ".downpush-state.json"
+STATE_PATH = Path.home() / ".pushdown-state.json"
 
 # Statuses a download can be in. Mirrors Uplift's vocabulary.
 STATUS_QUEUED = "queued"

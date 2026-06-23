@@ -1,7 +1,7 @@
-"""Google Drive download engine for Downpush.
+"""Google Drive download engine for Pushdown.
 
 The inverse of Uplift's drive.py. Where Uplift builds resumable *upload* sessions
-and drives them with request.next_chunk(), Downpush:
+and drives them with request.next_chunk(), Pushdown:
 
   - reads metadata (capabilities.canDownload, size, md5, resourceKey),
   - streams files.get(alt=media) in chunks with a requests AuthorizedSession,
@@ -576,7 +576,7 @@ def copy_for_quota(service, file_id: str,
     """
     body = {}
     if name_hint:
-        body["name"] = f"downpush-copy-{name_hint}"
+        body["name"] = f"pushdown-copy-{name_hint}"
     req = service.files().copy(
         fileId=file_id, body=body, fields="id",
         supportsAllDrives=True)

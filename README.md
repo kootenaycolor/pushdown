@@ -1,4 +1,4 @@
-# Downpush
+# Pushdown
 
 A native macOS app for **downloading** files and entire folder trees *from* Google
 Drive to local disk — including from links that were shared with you or made public
@@ -15,7 +15,7 @@ system, threading model, and resumable transfer-state machine.
   overnight download continues from the **exact byte** on the next launch
 - **Pause / Resume / Stop**, surviving full app restarts (HTTP `Range` resume)
 - **Quota fallback** — when a public file hits its owner's download cap
-  (`downloadQuotaExceeded`), Downpush copies it into your Drive and downloads the
+  (`downloadQuotaExceeded`), Pushdown copies it into your Drive and downloads the
   copy, then cleans the copy up. Toggleable, on by default
 - **Works for three ownership cases** — files you own, files shared with you, and
   "anyone with the link" files you don't own
@@ -56,7 +56,7 @@ On first launch, open **Accounts** (top right) to connect a Google Drive account
 
 ## Scopes — which one, and why
 
-Downpush requests a single OAuth scope:
+Pushdown requests a single OAuth scope:
 
 ```
 https://www.googleapis.com/auth/drive
@@ -96,7 +96,7 @@ You need a `credentials.json` from Google Cloud Console.
 4. **APIs & Services → Credentials** → **+ Create Credentials → OAuth client ID** →
    application type **Desktop app** → **Create**.
 5. **Download JSON** — this is your `credentials.json`.
-6. In Downpush → **Accounts → + Add Account** → enter a nickname, select the
+6. In Pushdown → **Accounts → + Add Account** → enter a nickname, select the
    `credentials.json`, and click **Connect**. A browser window opens for sign-in;
    approve it. The token is stored in the macOS Keychain (never written in plaintext).
 
@@ -104,46 +104,46 @@ You need a `credentials.json` from Google Cloud Console.
 
 ### Link history
 
-Downpush keeps a list of the last 25 Drive links and browser selections you've
+Pushdown keeps a list of the last 25 Drive links and browser selections you've
 used. Clicking into the link field shows a dropdown with each item listed by its
 resolved Drive name (not the raw URL). Selecting an entry fills the field with a
 resolvable URL.
 
-History is stored locally in `~/.downpush-config.json` under the `link_history`
+History is stored locally in `~/.pushdown-config.json` under the `link_history`
 key — only file/folder names and IDs, nothing that reveals the content of your
 files. Select **— Clear history —** at the bottom of the dropdown to remove all
 entries immediately.
 
 ### Shared accounts with Uplift
 
-Downpush and Uplift share the same account store (`~/.drive-accounts/`). An
+Pushdown and Uplift share the same account store (`~/.drive-accounts/`). An
 account added in either app is immediately available in the other — no need to
 sign in twice.
 
 ### Credential storage
 
-Downpush stores OAuth tokens in **local files by default** — not the macOS
+Pushdown stores OAuth tokens in **local files by default** — not the macOS
 Keychain. Unsigned and developer-run Python apps receive error -25244 from the
 Security framework when they attempt Keychain access, which previously caused a
 fatal error dialog. Local files are chmod 600 and written atomically.
 
 | Content | Path |
 | --- | --- |
-| OAuth token | `~/.downpush/accounts/<account_id>/token.json` |
-| OAuth client credentials | `~/.downpush/accounts/<account_id>/credentials.json` |
+| OAuth token | `~/.pushdown/accounts/<account_id>/token.json` |
+| OAuth client credentials | `~/.pushdown/accounts/<account_id>/credentials.json` |
 
 **Do not commit these files** — they are equivalent to passwords. They are
-already covered by `.gitignore` (`~/.downpush/` is excluded).
+already covered by `.gitignore` (`~/.pushdown/` is excluded).
 
 Removing an account (Accounts → ✕) deletes both files for that account.
 
 **Optional: opt into macOS Keychain** by launching with the environment variable:
 
 ```bash
-DOWNPUSH_USE_KEYCHAIN=1 python3 main.py
+PUSHDOWN_USE_KEYCHAIN=1 python3 main.py
 ```
 
-When enabled, Downpush tries the Keychain first and falls back to the local
+When enabled, Pushdown tries the Keychain first and falls back to the local
 files if the Keychain call fails.
 
 ---
@@ -169,12 +169,12 @@ your Drive, downloads the copy, then deletes it. When it kicks in, the file row 
 ## How resume works (the headline feature)
 
 Uplift persists a resumable upload URI and asks the server how many bytes it confirmed.
-Downpush inverts this: the **local partial file is authoritative**.
+Pushdown inverts this: the **local partial file is authoritative**.
 
 1. Each file streams to `…/<name>.part`.
-2. `bytes_downloaded` is saved to `~/.downpush-state.json` as it goes.
-3. On resume (including after a full restart), Downpush reads the actual `.part` size
-   and sends `Range: bytes=<size>-`. Drive replies `206 Partial Content` and Downpush
+2. `bytes_downloaded` is saved to `~/.pushdown-state.json` as it goes.
+3. On resume (including after a full restart), Pushdown reads the actual `.part` size
+   and sends `Range: bytes=<size>-`. Drive replies `206 Partial Content` and Pushdown
    appends. If the server ignores the Range (`200`), it restarts cleanly; `416` means
    the file is already complete.
 4. After the bytes are in, it verifies size/md5 and atomically renames `.part` → final.
@@ -184,22 +184,22 @@ Downpush inverts this: the **local partial file is authoritative**.
 ## File structure
 
 ```
-downpush/
+pushdown/
 ├── main.py            # UI + worker/queue + the streaming download loop (PyQt6)
 ├── drive.py           # Drive API + streaming download engine, planner, quota fallback
 ├── drive_accounts.py  # Multi-account OAuth + Keychain credential storage
-├── state.py           # Download session persistence (~/.downpush-state.json)
-├── config.py          # App settings (~/.downpush-config.json)
+├── state.py           # Download session persistence (~/.pushdown-state.json)
+├── config.py          # App settings (~/.pushdown-config.json)
 ├── links.py           # Drive link / ID / resource-key parser
 ├── notify.py          # macOS desktop notifications
-├── build.sh           # Builds Downpush.app (macOS)
+├── build.sh           # Builds Pushdown.app (macOS)
 ├── tests/             # pytest unit + integration tests
 ├── fonts/             # Proxima Nova + Lato
 ├── design/            # App icon
 └── requirements.txt
 ```
 
-State, config, and Keychain entries are all `downpush`-namespaced, so Downpush and
+State, config, and Keychain entries are all `pushdown`-namespaced, so Pushdown and
 Uplift never collide.
 
 ---
