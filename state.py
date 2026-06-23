@@ -56,6 +56,7 @@ class DownloadEntry:
     completed_at: Optional[str] = None
     error: Optional[str] = None
     used_quota_fallback: bool = False
+    quota_copy_id: Optional[str] = None  # Drive id of the in-flight quota copy
     is_workspace_export: bool = False  # Google Docs etc. exported, not raw bytes
     export_mime: Optional[str] = None  # target mime for Workspace export
     job_id: str = ""                   # ID of the job/tile that owns this entry

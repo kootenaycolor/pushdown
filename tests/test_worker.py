@@ -181,6 +181,69 @@ def test_worker_quota_fallback(tmp_path, sm, monkeypatch):
     assert calls["n"] == 2
 
 
+def test_worker_quota_copy_id_cleared_on_success(tmp_path, sm, monkeypatch):
+    entry = _entry(tmp_path, size=6)
+    sm.add(entry)
+    pq = queue.Queue()
+    monkeypatch.setattr(main.drivelib, "build_authed_session", lambda aid: object())
+    monkeypatch.setattr(main.drive_accounts, "build_thread_service",
+                        lambda aid: object())
+    calls = {"n": 0}
+
+    def fake_stream(session, fid, partial, file_size, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise drivelib.QuotaExceeded("locked")
+        with open(partial, "wb") as f:
+            f.write(b"abcdef")
+        return 6
+
+    monkeypatch.setattr(main.drivelib, "stream_download", fake_stream)
+    monkeypatch.setattr(main.drivelib, "copy_for_quota",
+                        lambda svc, fid, rk, name_hint="": "COPYID")
+    monkeypatch.setattr(main.drivelib, "delete_file", lambda svc, fid: None)
+    main.DownloadWorker(entry, sm, pq, threading.Event(), drivelib.TokenBucket(0),
+                        quota_fallback=True, quota_cleanup=True, verify=False).run()
+    got = sm.get(entry.id)
+    assert got.status == STATUS_COMPLETED
+    # Copy id persisted mid-flight, then cleared after a clean download.
+    assert got.quota_copy_id is None
+
+
+def test_worker_resumes_existing_quota_copy(tmp_path, sm, monkeypatch):
+    entry = _entry(tmp_path, size=6)
+    entry.quota_copy_id = "EXISTINGCOPY"  # left by a previous interrupted run
+    sm.add(entry)
+    pq = queue.Queue()
+    monkeypatch.setattr(main.drivelib, "build_authed_session", lambda aid: object())
+    monkeypatch.setattr(main.drive_accounts, "build_thread_service",
+                        lambda aid: object())
+    copy_calls = {"n": 0}
+    monkeypatch.setattr(main.drivelib, "copy_for_quota",
+                        lambda *a, **k: copy_calls.__setitem__("n", copy_calls["n"] + 1))
+    deleted = {"id": None}
+    monkeypatch.setattr(main.drivelib, "delete_file",
+                        lambda svc, fid: deleted.__setitem__("id", fid))
+    seen_ids = []
+
+    def fake_stream(session, fid, partial, file_size, **kw):
+        seen_ids.append(fid)
+        with open(partial, "wb") as f:
+            f.write(b"abcdef")
+        return 6
+
+    monkeypatch.setattr(main.drivelib, "stream_download", fake_stream)
+    main.DownloadWorker(entry, sm, pq, threading.Event(), drivelib.TokenBucket(0),
+                        quota_fallback=True, quota_cleanup=True, verify=False).run()
+    got = sm.get(entry.id)
+    assert got.status == STATUS_COMPLETED
+    # Downloaded straight from the existing copy — no new copy was made.
+    assert seen_ids == ["EXISTINGCOPY"]
+    assert copy_calls["n"] == 0
+    assert deleted["id"] == "EXISTINGCOPY"
+    assert got.quota_copy_id is None
+
+
 def test_worker_quota_fallback_disabled_errors(tmp_path, sm, monkeypatch):
     entry = _entry(tmp_path, size=6)
     sm.add(entry)

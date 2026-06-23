@@ -2,10 +2,10 @@
 
 _Last updated: 2026-06-22, autonomous build session._
 
-## Status: core complete, all definition-of-done items met, 104 tests passing.
+## Status: core complete, all definition-of-done items met, 106 tests passing.
 
 ```
-QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   104 passed
+QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   106 passed
 ```
 
 ---
@@ -65,13 +65,13 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   104 passed
 
 ---
 
-## Tests (104)
+## Tests (106)
 - `test_links.py` (20) — every URL shape, resource keys, edge cases.
 - `test_state.py` (16) — persistence, dedupe, group progress, tolerant load.
 - `test_drive.py` (57) — planner, collision, sanitization, shortcut resolution,
   offset, verify, token bucket, 403 classification, streaming download incl.
   resume/restart/416/abuse/resource-key/export.
-- `test_worker.py` (9) — success, pause-persists-bytes, verify-fail, quota fallback
+- `test_worker.py` (11) — success, pause-persists-bytes, verify-fail, quota fallback
   (+ disabled), collision rename, **end-to-end resume across a simulated restart**.
 - `test_resolve.py` (~12) — single file, disabled, trashed, pasted shortcut, folder
   tree, App queueing, empty-dir recreation, disk-space check, clear-completed.

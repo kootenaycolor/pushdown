@@ -481,11 +481,20 @@ class DownloadWorker:
     def _download_with_retries(self, session, entry, partial):
         """Drive stream_download with retry/backoff and quota fallback.
 
-        Returns total bytes written, or None if paused/cancelled."""
+        Returns total bytes written, or None if paused/cancelled. If a previous
+        run left a quota copy (`entry.quota_copy_id`), it is reused so the copy
+        download resumes via Range instead of re-copying from scratch."""
         retry_count = 0
-        used_copy_id = None
         download_id = entry.drive_file_id
         download_rk = entry.resource_key
+        used_copy_id = None
+        # Resume a copy made on an earlier run (quota-locked originals can't be
+        # resumed directly, but the copy can).
+        if entry.quota_copy_id:
+            used_copy_id = entry.quota_copy_id
+            download_id = used_copy_id
+            download_rk = None
+            self._pq.put(("status", entry.id, "Resuming copy…"))
         while True:
             try:
                 written = drivelib.stream_download(
@@ -495,6 +504,7 @@ class DownloadWorker:
                     export_mime=entry.export_mime)
                 if used_copy_id and self._quota_cleanup:
                     self._cleanup_copy(entry.account_id, used_copy_id)
+                    self._state.update(entry.id, quota_copy_id=None)
                 return written
             except StopRequested:
                 disk = os.path.getsize(partial) if os.path.exists(partial) else 0
@@ -514,9 +524,10 @@ class DownloadWorker:
                 used_copy_id = drivelib.copy_for_quota(
                     service, entry.drive_file_id, entry.resource_key,
                     name_hint=entry.file_name)
-                self._state.update(entry.id, used_quota_fallback=True)
-                # Reset partial — the copy is a different file object.
-                if os.path.exists(partial):
+                # Persist the copy id so a later resume reuses it.
+                self._state.update(entry.id, used_quota_fallback=True,
+                                   quota_copy_id=used_copy_id)
+                if os.path.exists(partial):  # copy is a different object
                     try:
                         os.remove(partial)
                     except OSError:
@@ -524,6 +535,24 @@ class DownloadWorker:
                 download_id = used_copy_id
                 download_rk = None
                 self._pq.put(("status", entry.id, "Downloading copy…"))
+            except (drivelib.DownloadDisabled, _requests.HTTPError):
+                # A stored copy that no longer exists (deleted out from under us):
+                # discard it and re-copy from the original.
+                if used_copy_id and download_id == used_copy_id \
+                        and entry.quota_copy_id and self._quota_fallback:
+                    self._state.update(entry.id, quota_copy_id=None)
+                    if os.path.exists(partial):
+                        try:
+                            os.remove(partial)
+                        except OSError:
+                            pass
+                    used_copy_id = None
+                    download_id = entry.drive_file_id
+                    download_rk = entry.resource_key
+                    entry.quota_copy_id = None
+                    self._pq.put(("status", entry.id, "Copy missing — retrying…"))
+                    continue
+                raise
             except (_requests.exceptions.RequestException, drivelib.TransientHTTPError,
                     ConnectionError, TimeoutError, socket.timeout, socket.error) as e:
                 retry_count += 1
