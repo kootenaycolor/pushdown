@@ -1,6 +1,7 @@
 # Credentials and tokens — never commit these
 credentials.json
 token.json
+.downpush/
 
 # Build artifacts
 dist/

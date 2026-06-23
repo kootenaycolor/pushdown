@@ -102,6 +102,34 @@ You need a `credentials.json` from Google Cloud Console.
 
 > The Drive API is free for personal use. No billing required.
 
+### Credential storage and Keychain fallback
+
+Downpush prefers the **macOS Keychain** for all OAuth tokens (`downpush-drive-tokens`)
+and client credentials (`downpush-drive-accounts`). If the Keychain is unavailable —
+for example due to sandbox restrictions or missing entitlements — Downpush automatically
+falls back to local files and logs a warning:
+
+```
+Keychain unavailable, using local credential file fallback: …
+```
+
+Fallback paths (chmod 600, created automatically):
+
+| Content | Path |
+| --- | --- |
+| OAuth token | `~/.downpush/accounts/<account_id>/token.json` |
+| OAuth client credentials | `~/.downpush/accounts/<account_id>/credentials.json` |
+
+**Do not commit these files** — they are equivalent to passwords. Add them to
+`.gitignore`:
+
+```
+.downpush/
+```
+
+Removing an account (Accounts → ✕) deletes both the Keychain entry and any fallback
+files for that account.
+
 ---
 
 ## Usage

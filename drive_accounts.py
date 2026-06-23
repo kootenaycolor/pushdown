@@ -5,22 +5,31 @@
 # ─────────────────────────────────────────────────────────────────────────────
 """Named Google Drive accounts for Downpush.
 
-Storage layout:
+Storage layout (preferred — Keychain available):
   ~/.downpush-accounts/index.json          — account list (id, name, email) — not sensitive
   ~/.downpush-accounts/.token_cache.json   — token cache (chmod 600), refreshed from Keychain weekly
   macOS Keychain "downpush-drive-accounts"  key=account_id  — credentials.json content
   macOS Keychain "downpush-drive-tokens"    key=account_id  — OAuth token JSON (source of truth)
 
-No OAuth tokens or client secrets are written to disk except the cache file,
-which is chmod 600 and refreshed from Keychain at most once per week.
+Storage layout (fallback — Keychain unavailable):
+  ~/.downpush/accounts/<account_id>/token.json       — OAuth token JSON (chmod 600)
+  ~/.downpush/accounts/<account_id>/credentials.json — OAuth client credentials (chmod 600)
+
+Downpush always tries Keychain first. If a keyring operation fails (e.g. macOS
+sandbox restrictions, missing entitlements, or error -25244), it falls back to
+the local file paths above and logs a warning. Both fallback files must be
+treated like passwords — never commit them to source control.
 """
 
 import json
+import logging
 import os
 import threading
 import time
 import uuid
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 import keyring
 import requests as _requests
@@ -69,6 +78,9 @@ def _build_service(creds: Credentials):
 
 ACCOUNTS_DIR = Path.home() / ".downpush-accounts"
 INDEX_PATH = ACCOUNTS_DIR / "index.json"
+
+# Fallback token/credential storage used when Keychain is unavailable.
+FALLBACK_DIR = Path.home() / ".downpush" / "accounts"
 
 # Full drive scope: required so the quota-copy fallback (files.copy into the
 # user's own Drive) works. Downloading link-shared files you don't own also
@@ -156,9 +168,10 @@ def _write_disk_cache(cache: dict) -> None:
 # ── Token Keychain helpers ────────────────────────────────────────────────────
 
 def _save_token(account_id: str, creds: Credentials) -> None:
-    """Persist OAuth token to Keychain, in-memory cache, and disk cache."""
+    """Persist OAuth token to Keychain (with file fallback), in-memory cache, and disk cache."""
     token_json = creds.to_json()
-    keyring.set_password(TOKEN_KEYRING_SERVICE, account_id, token_json)
+    _keyring_set(TOKEN_KEYRING_SERVICE, account_id, token_json,
+                 _fallback_token_path(account_id))
     with _token_cache_lock:
         _token_cache[account_id] = token_json
     disk = _read_disk_cache()
@@ -167,7 +180,7 @@ def _save_token(account_id: str, creds: Credentials) -> None:
 
 
 def _load_token(account_id: str) -> Credentials | None:
-    """Load OAuth token: in-memory -> disk cache -> Keychain (at most once per week)."""
+    """Load OAuth token: in-memory -> disk cache -> Keychain/fallback (at most once per week)."""
     with _token_cache_lock:
         token_json = _token_cache.get(account_id)
     if token_json:
@@ -181,12 +194,15 @@ def _load_token(account_id: str) -> Credentials | None:
             _token_cache[account_id] = token_json
         return Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
 
-    token_json = keyring.get_password(TOKEN_KEYRING_SERVICE, account_id)
+    token_json = _keyring_get(TOKEN_KEYRING_SERVICE, account_id,
+                              _fallback_token_path(account_id))
     if not token_json:
+        # Legacy migration: old flat token file.
         tp = token_path(account_id)
         if tp.exists():
             token_json = tp.read_text()
-            keyring.set_password(TOKEN_KEYRING_SERVICE, account_id, token_json)
+            _keyring_set(TOKEN_KEYRING_SERVICE, account_id, token_json,
+                         _fallback_token_path(account_id))
             tp.unlink()
         else:
             return None
@@ -207,6 +223,71 @@ def _evict_token_cache(account_id: str) -> None:
     _write_disk_cache(disk)
 
 
+# ── Keychain fallback file helpers ────────────────────────────────────────────
+
+def _fallback_token_path(account_id: str) -> Path:
+    return FALLBACK_DIR / account_id / "token.json"
+
+
+def _fallback_creds_path(account_id: str) -> Path:
+    return FALLBACK_DIR / account_id / "credentials.json"
+
+
+def _atomic_secret_write(path: Path, content: str) -> None:
+    """Write content to path atomically with chmod 600."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(content)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def _keyring_set(service: str, key: str, value: str, fallback_path: Path) -> None:
+    """Try Keychain; on failure write to fallback_path and log a warning."""
+    try:
+        keyring.set_password(service, key, value)
+    except Exception as exc:
+        _log.warning(
+            "Keychain unavailable (%s), using local credential file fallback: %s",
+            exc, fallback_path,
+        )
+        _atomic_secret_write(fallback_path, value)
+
+
+def _keyring_get(service: str, key: str, fallback_path: Path) -> str | None:
+    """Try Keychain; on failure or empty result try fallback_path."""
+    try:
+        value = keyring.get_password(service, key)
+        if value:
+            return value
+    except Exception as exc:
+        _log.warning(
+            "Keychain read failed (%s), trying local credential file: %s",
+            exc, fallback_path,
+        )
+    if fallback_path.exists():
+        try:
+            return fallback_path.read_text()
+        except Exception:
+            pass
+    return None
+
+
+def _keyring_delete(service: str, key: str, fallback_path: Path) -> None:
+    """Remove Keychain entry and fallback file; silently ignore missing."""
+    try:
+        keyring.delete_password(service, key)
+    except Exception:
+        pass
+    try:
+        fallback_path.unlink(missing_ok=True)
+        # Remove the per-account dir if now empty.
+        if fallback_path.parent.exists() and not any(fallback_path.parent.iterdir()):
+            fallback_path.parent.rmdir()
+    except Exception:
+        pass
+
+
 # ── Account management ────────────────────────────────────────────────────────
 
 def add_account(source_credentials_path, display_name: str = "") -> dict:
@@ -225,8 +306,9 @@ def add_account(source_credentials_path, display_name: str = "") -> dict:
 
     account_id = uuid.uuid4().hex[:8]
     _save_token(account_id, creds)
-    keyring.set_password(KEYRING_SERVICE, account_id,
-                         Path(source_credentials_path).read_text())
+    creds_text = Path(source_credentials_path).read_text()
+    _keyring_set(KEYRING_SERVICE, account_id, creds_text,
+                 _fallback_creds_path(account_id))
 
     existing = list_accounts()
     acct = {
@@ -240,14 +322,11 @@ def add_account(source_credentials_path, display_name: str = "") -> dict:
 
 
 def remove_account(account_id: str) -> None:
-    """Delete an account and all its Keychain entries."""
+    """Delete an account and all its Keychain/fallback entries."""
     _save_index([a for a in list_accounts() if a["id"] != account_id])
     _evict_token_cache(account_id)
-    for svc in (TOKEN_KEYRING_SERVICE, KEYRING_SERVICE):
-        try:
-            keyring.delete_password(svc, account_id)
-        except Exception:
-            pass
+    _keyring_delete(TOKEN_KEYRING_SERVICE, account_id, _fallback_token_path(account_id))
+    _keyring_delete(KEYRING_SERVICE, account_id, _fallback_creds_path(account_id))
     token_path(account_id).unlink(missing_ok=True)
 
 
