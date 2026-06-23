@@ -102,6 +102,18 @@ You need a `credentials.json` from Google Cloud Console.
 
 > The Drive API is free for personal use. No billing required.
 
+### Link history
+
+Downpush keeps a list of the last 25 Drive links and browser selections you've
+used. Clicking into the link field shows a dropdown with each item listed by its
+resolved Drive name (not the raw URL). Selecting an entry fills the field with a
+resolvable URL.
+
+History is stored locally in `~/.downpush-config.json` under the `link_history`
+key — only file/folder names and IDs, nothing that reveals the content of your
+files. Select **— Clear history —** at the bottom of the dropdown to remove all
+entries immediately.
+
 ### Shared accounts with Uplift
 
 Downpush and Uplift share the same account store (`~/.drive-accounts/`). An

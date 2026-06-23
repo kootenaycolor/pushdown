@@ -594,7 +594,7 @@ class ResolveWorker:
 
     def __init__(self, token: str, file_id: str, resource_key, kind_hint: str,
                  account_id: str, destination_dir: str, workspace_export: bool,
-                 preview: bool, pq: queue.Queue):
+                 preview: bool, pq: queue.Queue, url: str = ""):
         self._token = token
         self._file_id = file_id
         self._rk = resource_key
@@ -604,6 +604,7 @@ class ResolveWorker:
         self._workspace_export = workspace_export
         self._preview = preview
         self._pq = pq
+        self._url = url
 
     def run(self):
         tok = self._token
@@ -677,6 +678,8 @@ class ResolveWorker:
             "entries": [entry], "total_size": entry.file_size,
             "skipped": [], "n_files": 1, "job_id": self._token,
             "destination": self._dest, "dir_paths": [],
+            "file_id": meta["id"], "resource_key": self._rk, "url": self._url,
+            "account_id": self._account_id,
         }
 
     def _resolve_folder(self, service, meta: dict, group_id: str):
@@ -708,6 +711,8 @@ class ResolveWorker:
             "total_size": plan.total_size, "skipped": plan.skipped,
             "n_files": plan.n_files, "job_id": self._token,
             "dir_paths": plan.dir_paths, "destination": self._dest,
+            "file_id": meta["id"], "resource_key": self._rk, "url": self._url,
+            "account_id": self._account_id,
         }
 
 
@@ -1444,6 +1449,9 @@ class LinkInputPanel(QFrame):
     dest_changed = pyqtSignal(str)
     account_changed = pyqtSignal(str)
     quota_toggled = pyqtSignal(bool)
+    clear_history_requested = pyqtSignal()
+
+    _CLEAR_SENTINEL = "__clear_history__"
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
@@ -1463,11 +1471,18 @@ class LinkInputPanel(QFrame):
         lbl.setStyleSheet(f"color: {_th_graphite()};")
         lbl.setFixedWidth(34)
         r1.addWidget(lbl)
-        self._link_edit = QLineEdit()
-        self._link_edit.setPlaceholderText(
+
+        self._link_combo = QComboBox()
+        self._link_combo.setEditable(True)
+        self._link_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._link_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._link_combo.lineEdit().setPlaceholderText(
             "Paste a Google Drive link (file or folder) or an ID…")
-        self._link_edit.returnPressed.connect(self._emit_download)
-        r1.addWidget(self._link_edit, 1)
+        self._link_combo.lineEdit().returnPressed.connect(self._emit_download)
+        self._link_combo.activated.connect(self._on_history_activated)
+        r1.addWidget(self._link_combo, 1)
+
         self._browse_btn = QPushButton("Browse Drive…")
         self._browse_btn.setObjectName("ghost")
         self._browse_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -1525,15 +1540,51 @@ class LinkInputPanel(QFrame):
         root.addLayout(r2)
 
     def _emit_download(self, preview: bool = False):
-        text = self._link_edit.text().strip()
+        text = self._link_combo.lineEdit().text().strip()
         if text:
             self.download_requested.emit(text, preview)
 
+    def _on_history_activated(self, idx: int):
+        if idx < 0:
+            return
+        url = self._link_combo.itemData(idx)
+        if url == self._CLEAR_SENTINEL:
+            self._link_combo.lineEdit().clear()
+            self._link_combo.setCurrentIndex(-1)
+            self.clear_history_requested.emit()
+            return
+        if url:
+            self._link_combo.lineEdit().setText(url)
+            self._link_combo.lineEdit().selectAll()
+
+    def refresh_history(self, history: list) -> None:
+        """Repopulate the dropdown with recent history items."""
+        self._link_combo.blockSignals(True)
+        # Preserve whatever the user has typed.
+        current_text = self._link_combo.lineEdit().text()
+        self._link_combo.clear()
+        for entry in history:
+            name = entry.get("display_name", "")
+            kind = entry.get("kind", "file")
+            label = f"{name}  [{kind}]"
+            url = config.history_entry_url(entry)
+            self._link_combo.addItem(label, url)
+            # Tooltip shows URL for disambiguation.
+            self._link_combo.setItemData(
+                self._link_combo.count() - 1, url, Qt.ItemDataRole.ToolTipRole)
+        if history:
+            self._link_combo.insertSeparator(self._link_combo.count())
+            self._link_combo.addItem("— Clear history —", self._CLEAR_SENTINEL)
+        self._link_combo.lineEdit().setText(current_text)
+        self._link_combo.setCurrentIndex(-1)
+        self._link_combo.blockSignals(False)
+
     def clear_link(self):
-        self._link_edit.clear()
+        self._link_combo.lineEdit().clear()
+        self._link_combo.setCurrentIndex(-1)
 
     def set_link(self, text: str):
-        self._link_edit.setText(text)
+        self._link_combo.lineEdit().setText(text)
 
     def _set_dest_label(self, path: str):
         short = path if len(path) <= 48 else "…" + path[-46:]
@@ -2129,6 +2180,7 @@ class App(QMainWindow):
         self._poll_timer.start()
 
         QTimer.singleShot(0, self._init_drive)
+        QTimer.singleShot(0, self._refresh_history_panel)
 
     # ── UI ──────────────────────────────────────────────────────────────────────
     def _build_ui(self):
@@ -2149,6 +2201,7 @@ class App(QMainWindow):
         self._panel.dest_changed.connect(self._on_dest_changed)
         self._panel.account_changed.connect(self._on_account_changed)
         self._panel.quota_toggled.connect(self._on_quota_toggled)
+        self._panel.clear_history_requested.connect(self._on_clear_history)
         root.addWidget(self._panel)
 
         self._queue_panel = QueuePanel(app=self)
@@ -2209,6 +2262,14 @@ class App(QMainWindow):
         self._cfg["quota_fallback_enabled"] = on
         config.save(self._cfg)
 
+    def _on_clear_history(self):
+        config.clear_history(self._cfg)
+        config.save(self._cfg)
+        self._refresh_history_panel()
+
+    def _refresh_history_panel(self):
+        self._panel.refresh_history(self._cfg.get("link_history", []))
+
     def _on_browse(self):
         account_id = self._panel.current_account_id()
         if not account_id:
@@ -2218,9 +2279,19 @@ class App(QMainWindow):
         dlg = DriveBrowserDialog(self, account_id)
         if dlg.exec() and dlg.picked:
             for item in dlg.picked:
-                kind = "folder" if item["is_folder"] else "unknown"
+                kind = "folder" if item["is_folder"] else "file"
+                config.add_history_entry(self._cfg, {
+                    "display_name": item["name"],
+                    "kind": kind,
+                    "file_id": item["id"],
+                    "resource_key": item.get("resource_key"),
+                    "url": "",
+                    "account_id": account_id,
+                })
                 self._resolve(item["id"], item.get("resource_key"), kind,
                               preview=False)
+            config.save(self._cfg)
+            self._refresh_history_panel()
 
     def _on_download_requested(self, text: str, preview: bool):
         parsed = parse_drive_link(text)
@@ -2235,9 +2306,11 @@ class App(QMainWindow):
                                 "Connect a Google Drive account first.")
             return
         self._panel.clear_link()
-        self._resolve(parsed.file_id, parsed.resource_key, parsed.kind, preview)
+        self._resolve(parsed.file_id, parsed.resource_key, parsed.kind, preview,
+                      url=text)
 
-    def _resolve(self, file_id: str, resource_key, kind: str, preview: bool):
+    def _resolve(self, file_id: str, resource_key, kind: str, preview: bool,
+                 url: str = ""):
         account_id = self._panel.current_account_id()
         dest = self._cfg.get("destination_dir") or str(Path.home() / "Downloads")
         token = str(uuid.uuid4())
@@ -2245,7 +2318,7 @@ class App(QMainWindow):
         worker = ResolveWorker(
             token, file_id, resource_key, kind, account_id, dest,
             self._cfg.get("workspace_export_enabled", True), preview,
-            self._progress_queue)
+            self._progress_queue, url=url)
         threading.Thread(target=worker.run, daemon=True).start()
 
     # ── Progress polling ──────────────────────────────────────────────────────────
@@ -2290,6 +2363,18 @@ class App(QMainWindow):
     # ── Resolve → queue ───────────────────────────────────────────────────────────
     def _handle_resolve_done(self, payload: dict):
         self._init_drive()  # reset titlebar status
+        # Record resolved item in history using the real Drive name.
+        if payload.get("file_id") and payload.get("group_name"):
+            config.add_history_entry(self._cfg, {
+                "display_name": payload["group_name"],
+                "kind": payload.get("kind", "file"),
+                "file_id": payload["file_id"],
+                "resource_key": payload.get("resource_key"),
+                "url": payload.get("url", ""),
+                "account_id": payload.get("account_id", ""),
+            })
+            config.save(self._cfg)
+            self._refresh_history_panel()
         if payload.get("n_files", 0) == 0:
             skipped = payload.get("skipped", [])
             extra = ("\n\nSkipped:\n" + "\n".join(
