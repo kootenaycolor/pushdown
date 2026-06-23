@@ -926,7 +926,7 @@ class TitleBar(QFrame):
         lay.setContentsMargins(16, 0, 20, 0)
         lay.setSpacing(0)
 
-        wordmark = QLabel("DOWNPUSH")
+        self._wordmark = wordmark = QLabel("DOWNPUSH")
         wordmark.setFont(F_WORDMARK())
         wordmark.setStyleSheet(f"color: {_th_ink()};")
         lay.addWidget(wordmark)
@@ -959,6 +959,11 @@ class TitleBar(QFrame):
         self._status_lbl.setStyleSheet(f"color: {color or _th_graphite()};")
         if dot_color:
             self._dot.set_color(dot_color)
+
+    def refresh_theme(self):
+        self.setStyleSheet(
+            f"background: {_th_bg()}; border-bottom: 1px solid {_th_mist()};")
+        self._wordmark.setStyleSheet(f"color: {_th_ink()};")
 
 
 # ── FileRow (download) ──────────────────────────────────────────────────────────
@@ -1237,6 +1242,25 @@ class FileRow(QFrame):
         self._stat_lbl.setText("failed")
         self._stat_lbl.setStyleSheet(f"color: {_th_red()};")
 
+    def refresh_theme(self):
+        self._name_lbl.setStyleSheet(f"color: {_th_ink()};")
+        self._size_lbl.setStyleSheet(f"color: {_th_stone()};")
+        status = getattr(self, "_status", "queued")
+        bg = _th_teal_wash() if status == "downloading" else _th_surface()
+        self.setStyleSheet(
+            f"QFrame {{ background: {bg}; border-bottom: 1px solid {_th_mist()}; }}")
+        self._rebuild_ctrl(status)
+        if status == "done":
+            self._stats_lbl.setStyleSheet(f"color: {_th_green()};")
+        elif status == "failed":
+            self._stats_lbl.setStyleSheet(f"color: {_th_red()};")
+            self._stat_lbl.setStyleSheet(f"color: {_th_red()};")
+        elif status in ("retrying", "quota_fallback"):
+            self._stats_lbl.setStyleSheet(f"color: {_th_yellow()};")
+        else:
+            self._stats_lbl.setStyleSheet(f"color: {_th_stone()};")
+            self._stat_lbl.setStyleSheet(f"color: {_th_stone()};")
+
 
 # ── DownloadTile (mirror of Uplift's JobTile) ───────────────────────────────────
 
@@ -1269,7 +1293,8 @@ class DownloadTile(QFrame):
         il.addWidget(self._hdr)
         self._prog_bar = GradientBar(pct=0.0, height=3)
         il.addWidget(self._prog_bar)
-        il.addWidget(self._build_controls_row())
+        self._controls_row = self._build_controls_row()
+        il.addWidget(self._controls_row)
 
         self._files_widget = QWidget()
         self._files_widget.setStyleSheet(f"background: {_th_surface()};")
@@ -1346,6 +1371,7 @@ class DownloadTile(QFrame):
                 f"border: 1px solid {TEAL_PALE}; border-radius: 2px; }}")
             self._inner.setStyleSheet("QWidget { background: transparent; }")
             self._hdr.setStyleSheet("QFrame { background: transparent; }")
+            self._files_widget.setStyleSheet("background: transparent;")
             self._tri.setStyleSheet(f"color: {_th_graphite()};")
             self._count_lbl.setStyleSheet(f"color: {_th_graphite()};")
         else:
@@ -1354,8 +1380,17 @@ class DownloadTile(QFrame):
                 f"border: 1px solid {TEAL_PALE}; border-radius: 2px; }}")
             self._inner.setStyleSheet(f"background: {_th_surface()};")
             self._hdr.setStyleSheet(f"background: {_th_surface()};")
+            self._files_widget.setStyleSheet(f"background: {_th_surface()};")
             self._tri.setStyleSheet(f"color: {_th_stone()};")
             self._count_lbl.setStyleSheet(f"color: {_th_stone()};")
+        self._name_lbl.setStyleSheet(f"color: {_th_ink()};")
+        self._badge.setStyleSheet(
+            f"color: {TEAL_DEEP}; background: {_th_teal_wash()}; "
+            f"border-radius: 2px; padding: 2px 6px; letter-spacing: 1px;")
+        self._controls_row.setStyleSheet(f"background: {_th_surface2()};")
+        self._dest_lbl.setStyleSheet(f"color: {_th_stone()};")
+        for row in self._rows.values():
+            row.refresh_theme()
 
     def set_destination(self, path: str):
         self._dest_root = path
@@ -2339,6 +2374,7 @@ class App(QMainWindow):
         _IS_DARK = (QApplication.instance().styleHints().colorScheme()
                     == Qt.ColorScheme.Dark)
         QApplication.instance().setStyleSheet(_build_app_qss())
+        self._titlebar.refresh_theme()
         self._panel.refresh_theme()
         self._queue_panel.refresh_theme()
         for tile in self._tiles.values():
