@@ -1432,7 +1432,7 @@ class QueuePanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        toolbar = QFrame()
+        self._toolbar = toolbar = QFrame()
         toolbar.setFixedHeight(40)
         toolbar.setStyleSheet(
             f"QFrame {{ background: {_th_surface()}; "
@@ -1465,7 +1465,7 @@ class QueuePanel(QWidget):
         tl.addWidget(clear_btn)
         lay.addWidget(toolbar)
 
-        scroll = QScrollArea()
+        self._scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1482,6 +1482,23 @@ class QueuePanel(QWidget):
         self._content_lay.addStretch()
         scroll.setWidget(self._content)
         lay.addWidget(scroll, 1)
+
+    def refresh_theme(self):
+        if GLASS_PANELS_ACTIVE:
+            self.setStyleSheet("background: transparent;")
+            self._toolbar.setStyleSheet(
+                f"QFrame {{ background: transparent; border-bottom: 1px solid {_th_mist()}; }}")
+            self._content.setStyleSheet("background: transparent;")
+            self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            self._scroll.viewport().setStyleSheet("background: transparent;")
+        else:
+            self.setStyleSheet(f"background: {_th_surface()};")
+            self._toolbar.setStyleSheet(
+                f"QFrame {{ background: {_th_surface()}; "
+                f"border-bottom: 1px solid {_th_mist()}; }}")
+            self._content.setStyleSheet(f"background: {_th_surface()};")
+        self._queue_lbl.setStyleSheet(f"color: {_th_ink()};")
+        self._empty_lbl.setStyleSheet(f"color: {_th_stone()};")
 
     def add_tile(self, job_id: str, tile: DownloadTile):
         self._tiles[job_id] = tile
@@ -1531,6 +1548,7 @@ class LinkInputPanel(QFrame):
         lbl.setFont(F_LABEL(10))
         lbl.setStyleSheet(f"color: {_th_graphite()};")
         lbl.setFixedWidth(34)
+        self._link_lbl = lbl
         r1.addWidget(lbl)
 
         self._link_combo = QComboBox()
@@ -1558,6 +1576,7 @@ class LinkInputPanel(QFrame):
         dlbl.setFont(F_LABEL(10))
         dlbl.setStyleSheet(f"color: {_th_graphite()};")
         dlbl.setFixedWidth(46)
+        self._save_to_lbl = dlbl
         r2.addWidget(dlbl)
         self._dest_btn = QPushButton()
         self._dest_btn.setObjectName("ghost")
@@ -1569,6 +1588,7 @@ class LinkInputPanel(QFrame):
         albl = QLabel("Account")
         albl.setFont(F_LABEL(10))
         albl.setStyleSheet(f"color: {_th_graphite()};")
+        self._acct_lbl = albl
         r2.addWidget(albl)
         self._account_combo = QComboBox()
         self._account_combo.setFixedWidth(180)
@@ -1580,6 +1600,7 @@ class LinkInputPanel(QFrame):
         qlbl.setStyleSheet(f"color: {_th_graphite()};")
         qlbl.setToolTip("If a public file hits its download cap, copy it into "
                         "your Drive and download that copy instead.")
+        self._quota_lbl = qlbl
         r2.addWidget(qlbl)
         self._quota_toggle = KToggle(on=cfg.get("quota_fallback_enabled", True))
         self._quota_toggle.toggled.connect(lambda v: self.quota_toggled.emit(v))
@@ -1617,6 +1638,19 @@ class LinkInputPanel(QFrame):
         if url:
             self._link_combo.lineEdit().setText(url)
             self._link_combo.lineEdit().selectAll()
+
+    def refresh_theme(self):
+        if GLASS_PANELS_ACTIVE:
+            self.setStyleSheet("LinkInputPanel { background: transparent; border: none; }")
+        else:
+            self.setStyleSheet(
+                f"LinkInputPanel {{ background: {_th_surface()}; "
+                f"border-bottom: 1px solid {_th_mist()}; }}")
+        g = _th_graphite()
+        self._link_lbl.setStyleSheet(f"color: {g};")
+        self._save_to_lbl.setStyleSheet(f"color: {g};")
+        self._acct_lbl.setStyleSheet(f"color: {g};")
+        self._quota_lbl.setStyleSheet(f"color: {g};")
 
     def refresh_history(self, history: list) -> None:
         """Repopulate the dropdown with recent history items."""
@@ -2298,6 +2332,10 @@ class App(QMainWindow):
         _IS_DARK = (QApplication.instance().styleHints().colorScheme()
                     == Qt.ColorScheme.Dark)
         QApplication.instance().setStyleSheet(_build_app_qss())
+        self._panel.refresh_theme()
+        self._queue_panel.refresh_theme()
+        for tile in self._tiles.values():
+            tile.refresh_theme()
 
     # ── Drive init / accounts ─────────────────────────────────────────────────────
     def _init_drive(self):
