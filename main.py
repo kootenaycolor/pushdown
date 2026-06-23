@@ -2633,6 +2633,30 @@ class App(QMainWindow):
         except OSError:
             pass
 
+    # ── Quit handling ─────────────────────────────────────────────────────────────
+    def closeEvent(self, event):
+        """Confirm before quitting with active downloads. Quitting is safe — every
+        in-flight file resumes from its exact byte on the next launch — so this is a
+        heads-up, not a data-loss warning."""
+        n = len(self._active_workers)
+        if n > 0:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Quit Downpush?")
+            box.setText(f"{n} download(s) are still in progress.")
+            box.setInformativeText("They'll resume from where they stopped next "
+                                   "time you open Downpush. Quit now?")
+            box.setStandardButtons(QMessageBox.StandardButton.Cancel
+                                   | QMessageBox.StandardButton.Yes)
+            box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            # Signal workers to flush their partials so resume is byte-accurate.
+            for _t, stop in self._active_workers.values():
+                stop.set()
+        event.accept()
+
 
 # ── macOS niceties ───────────────────────────────────────────────────────────────
 def _fix_macos_app_name(name: str) -> None:
