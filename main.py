@@ -1562,6 +1562,14 @@ class LinkInputPanel(QFrame):
         self._link_combo.activated.connect(self._on_history_activated)
         r1.addWidget(self._link_combo, 1)
 
+        self._recent_btn = QPushButton("Recent ▾")
+        self._recent_btn.setObjectName("ghost")
+        self._recent_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._recent_btn.setToolTip("Show recent Drive links")
+        self._recent_btn.clicked.connect(self._link_combo.showPopup)
+        self._recent_btn.setVisible(False)
+        r1.addWidget(self._recent_btn)
+
         self._browse_btn = QPushButton("Browse Drive…")
         self._browse_btn.setObjectName("ghost")
         self._browse_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -1655,7 +1663,6 @@ class LinkInputPanel(QFrame):
     def refresh_history(self, history: list) -> None:
         """Repopulate the dropdown with recent history items."""
         self._link_combo.blockSignals(True)
-        # Preserve whatever the user has typed.
         current_text = self._link_combo.lineEdit().text()
         self._link_combo.clear()
         for entry in history:
@@ -1664,7 +1671,6 @@ class LinkInputPanel(QFrame):
             label = f"{name}  [{kind}]"
             url = config.history_entry_url(entry)
             self._link_combo.addItem(label, url)
-            # Tooltip shows URL for disambiguation.
             self._link_combo.setItemData(
                 self._link_combo.count() - 1, url, Qt.ItemDataRole.ToolTipRole)
         if history:
@@ -1673,6 +1679,7 @@ class LinkInputPanel(QFrame):
         self._link_combo.lineEdit().setText(current_text)
         self._link_combo.setCurrentIndex(-1)
         self._link_combo.blockSignals(False)
+        self._recent_btn.setVisible(bool(history))
 
     def clear_link(self):
         self._link_combo.lineEdit().clear()
