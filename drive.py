@@ -265,16 +265,22 @@ class PlanResult:
 # A callable that lists a folder's children. Injected so the planner is unit
 # testable without the network: list_children(folder_id, resource_key) -> [meta].
 ListChildren = Callable[[str, Optional[str]], list[dict]]
+# Resolves one item's metadata by id. Used to follow shortcuts to their targets.
+GetMeta = Callable[[str, Optional[str]], dict]
 
 MAX_TREE_DEPTH = 50  # guard against pathological/cyclic shortcut trees
 
 
 def plan_folder_tree(root_meta: dict, list_children: ListChildren,
-                     workspace_export: bool = True) -> PlanResult:
+                     workspace_export: bool = True,
+                     get_meta: Optional[GetMeta] = None) -> PlanResult:
     """Walk a Drive folder tree breadth-first into a flat download plan.
 
     Recreates structure via rel_path (no zip). De-duplicates names per directory,
     skips items with canDownload=false, and maps Workspace docs to export targets.
+    Shortcuts are resolved to their targets when `get_meta` is supplied (else
+    skipped) — a shortcut-to-folder recurses, a shortcut-to-file is downloaded
+    under the shortcut's own name.
     """
     result = PlanResult()
     root_name = sanitize_filename(root_meta.get("name", "folder"))
@@ -285,6 +291,39 @@ def plan_folder_tree(root_meta: dict, list_children: ListChildren,
     stack: list[tuple[str, str, Optional[str], int]] = [
         (root_meta["id"], root_name, root_rk, 0)]
     visited: set[str] = set()
+
+    def add_file(content: dict, name: str, rel_dir: str, used: set[str]) -> None:
+        """Append a file task from `content` metadata, named `name`."""
+        if not can_download(content):
+            result.skipped.append((f"{rel_dir}/{name}", "download disabled by owner"))
+            return
+        is_ws = is_workspace_doc(content)
+        export_mime = None
+        if is_ws:
+            if not workspace_export:
+                result.skipped.append(
+                    (f"{rel_dir}/{name}", "Google Workspace doc (export off)"))
+                return
+            target = _export_target(content)
+            if not target:
+                result.skipped.append(
+                    (f"{rel_dir}/{name}",
+                     f"unsupported Workspace type {content.get('mimeType', '')}"))
+                return
+            export_mime, ext = target
+            if not name.lower().endswith(ext):
+                name = name + ext
+        local = dedupe_local_name(name, used)
+        size = meta_size(content)
+        result.total_size += size
+        result.file_tasks.append(FileTask(
+            file_id=content["id"], name=local, size=size,
+            mime_type=content.get("mimeType", ""),
+            rel_path=f"{rel_dir}/{local}",
+            md5_checksum=content.get("md5Checksum"),
+            resource_key=content.get("resourceKey"),
+            is_workspace_export=is_ws, export_mime=export_mime,
+        ))
 
     while stack:
         folder_id, rel_dir, rk, depth = stack.pop()
@@ -301,52 +340,40 @@ def plan_folder_tree(root_meta: dict, list_children: ListChildren,
             if child.get("trashed"):
                 continue
             name = child.get("name", "untitled")
-            child_rk = child.get("resourceKey")
             mime = child.get("mimeType", "")
 
             if mime == FOLDER_MIME:
                 local = dedupe_local_name(name, used_names)
                 child_rel = f"{rel_dir}/{local}"
                 result.dir_paths.append(child_rel)
-                stack.append((child["id"], child_rel, child_rk, depth + 1))
+                stack.append((child["id"], child_rel,
+                              child.get("resourceKey"), depth + 1))
                 continue
 
             if mime == SHORTCUT_MIME:
-                result.skipped.append((f"{rel_dir}/{name}", "shortcut (skipped)"))
+                target_id = (child.get("shortcutDetails") or {}).get("targetId")
+                if not get_meta or not target_id:
+                    result.skipped.append((f"{rel_dir}/{name}", "shortcut (skipped)"))
+                    continue
+                try:
+                    target = get_meta(target_id, None)
+                except Exception:
+                    result.skipped.append(
+                        (f"{rel_dir}/{name}", "shortcut target unreadable"))
+                    continue
+                if target.get("trashed"):
+                    continue
+                if is_folder(target):
+                    local = dedupe_local_name(name, used_names)
+                    child_rel = f"{rel_dir}/{local}"
+                    result.dir_paths.append(child_rel)
+                    stack.append((target["id"], child_rel,
+                                  target.get("resourceKey"), depth + 1))
+                else:
+                    add_file(target, name, rel_dir, used_names)
                 continue
 
-            if not can_download(child):
-                result.skipped.append(
-                    (f"{rel_dir}/{name}", "download disabled by owner"))
-                continue
-
-            is_ws = is_workspace_doc(child)
-            export_mime = None
-            if is_ws:
-                if not workspace_export:
-                    result.skipped.append(
-                        (f"{rel_dir}/{name}", "Google Workspace doc (export off)"))
-                    continue
-                target = _export_target(child)
-                if not target:
-                    result.skipped.append(
-                        (f"{rel_dir}/{name}",
-                         f"unsupported Workspace type {mime}"))
-                    continue
-                export_mime, ext = target
-                if not name.lower().endswith(ext):
-                    name = name + ext
-
-            local = dedupe_local_name(name, used_names)
-            size = meta_size(child)
-            result.total_size += size
-            result.file_tasks.append(FileTask(
-                file_id=child["id"], name=local, size=size, mime_type=mime,
-                rel_path=f"{rel_dir}/{local}",
-                md5_checksum=child.get("md5Checksum"),
-                resource_key=child_rk,
-                is_workspace_export=is_ws, export_mime=export_mime,
-            ))
+            add_file(child, name, rel_dir, used_names)
 
     return result
 

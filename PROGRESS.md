@@ -2,10 +2,10 @@
 
 _Last updated: 2026-06-22, autonomous build session._
 
-## Status: core complete, all definition-of-done items met, 90 tests passing.
+## Status: core complete, all definition-of-done items met, 104 tests passing.
 
 ```
-QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   90 passed
+QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   104 passed
 ```
 
 ---
@@ -65,15 +65,16 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   90 passed
 
 ---
 
-## Tests (90)
+## Tests (104)
 - `test_links.py` (20) — every URL shape, resource keys, edge cases.
 - `test_state.py` (16) — persistence, dedupe, group progress, tolerant load.
-- `test_drive.py` (41) — planner, collision, offset, verify, token bucket, 403
-  classification, streaming download incl. resume/restart/416/abuse/resource-key/export.
+- `test_drive.py` (57) — planner, collision, sanitization, shortcut resolution,
+  offset, verify, token bucket, 403 classification, streaming download incl.
+  resume/restart/416/abuse/resource-key/export.
 - `test_worker.py` (9) — success, pause-persists-bytes, verify-fail, quota fallback
   (+ disabled), collision rename, **end-to-end resume across a simulated restart**.
-- `test_resolve.py` (4 + App) — single file, disabled, trashed, folder tree, App
-  queueing + clear-completed.
+- `test_resolve.py` (~12) — single file, disabled, trashed, pasted shortcut, folder
+  tree, App queueing, empty-dir recreation, disk-space check, clear-completed.
 
 ---
 
@@ -95,12 +96,19 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q   →   90 passed
   Sites) are skipped with a clear reason in the preview/skip list.
 - **Filename collisions** resolved by appending ` (1)`, ` (2)`… case-insensitively
   (macOS/Windows-safe), both within a folder batch and against existing disk files.
-- **Shortcuts** are skipped (with a note) rather than resolved, for v1.
+- **Unsafe Drive names** (containing `/`, `\`, `:`, null, control chars, or
+  `.`/`..`/trailing dots) are sanitized so they can't escape the destination dir.
+- **Shortcuts** are resolved to their targets: a shortcut-to-folder recurses, a
+  shortcut-to-file downloads under the shortcut's name; pasted shortcut links are
+  followed too. Unreadable targets are skipped with a note.
+- **Resolve-phase resilience**: metadata + folder-listing calls retry transient
+  HttpError (429/5xx) and network errors with backoff.
+- **Disk-space pre-check** warns before queueing if the destination lacks room.
+- **Empty folders** in a tree are still recreated on disk (structure fidelity).
 
 ---
 
 ## Possible follow-ups (not blocking)
-- Resolve Drive shortcuts to their targets instead of skipping.
 - A persistent in-app log viewer (currently logs to `~/.downpush-log.txt`).
 - Menu-bar / background-running mode like Uplift's tray (currently a normal window).
 - `--dmg` portable build with bundled Python (build.sh covers the dev `.app`).

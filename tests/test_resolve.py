@@ -75,6 +75,27 @@ def test_resolve_trashed(tmp_path, monkeypatch):
     assert "resolve_error" in kinds
 
 
+def test_resolve_pasted_shortcut_to_file(tmp_path, monkeypatch):
+    shortcut = _meta("SC", "LinkName", drivelib.SHORTCUT_MIME,
+                     shortcutDetails={"targetId": "TARGET"})
+    target = _meta("TARGET", "actual.mov", size=999)
+    metas = {"SC": shortcut, "TARGET": target}
+    monkeypatch.setattr(main.drive_accounts, "build_thread_service",
+                        lambda aid: object())
+    monkeypatch.setattr(main.drivelib, "get_metadata",
+                        lambda svc, fid, rk: metas[fid])
+    pq = queue.Queue()
+    main.ResolveWorker("TOK", "SC", None, "unknown", "acct", str(tmp_path),
+                       True, False, pq).run()
+    events = {e[0]: e for e in _drain(pq)}
+    assert "resolve_done" in events
+    payload = events["resolve_done"][2]
+    assert payload["n_files"] == 1
+    e = payload["entries"][0]
+    assert e.drive_file_id == "TARGET"
+    assert e.file_size == 999
+
+
 def test_resolve_folder_tree(tmp_path, monkeypatch):
     root = _meta("ROOT", "Album", FOLDER)
     tree = {

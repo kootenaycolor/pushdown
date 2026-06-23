@@ -587,7 +587,20 @@ class ResolveWorker:
                               f"'{meta.get('name', 'item')}' is in the trash."))
                 return
 
-            group_id = self._file_id
+            # Follow a pasted shortcut to its target.
+            if drivelib.is_shortcut(meta):
+                target_id = (meta.get("shortcutDetails") or {}).get("targetId")
+                if not target_id:
+                    self._pq.put(("resolve_error", tok,
+                                  "This shortcut has no resolvable target."))
+                    return
+                meta = _with_retry(drivelib.get_metadata, service, target_id, None)
+                if meta.get("trashed"):
+                    self._pq.put(("resolve_error", tok,
+                                  "The shortcut's target is in the trash."))
+                    return
+
+            group_id = meta["id"]
             if drivelib.is_folder(meta):
                 payload = self._resolve_folder(service, meta, group_id)
             else:
@@ -643,8 +656,12 @@ class ResolveWorker:
         def lister(fid, rk):
             return _with_retry(drivelib.list_folder_children, service, fid, rk)
 
+        def meta_resolver(fid, rk):
+            return _with_retry(drivelib.get_metadata, service, fid, rk)
+
         plan = drivelib.plan_folder_tree(
-            meta, lister, workspace_export=self._workspace_export)
+            meta, lister, workspace_export=self._workspace_export,
+            get_meta=meta_resolver)
         root_name = meta.get("name", "folder")
         entries = []
         for t in plan.file_tasks:

@@ -202,12 +202,53 @@ def test_plan_workspace_export_disabled():
     assert any("export off" in reason for _, reason in res.skipped)
 
 
-def test_plan_skips_shortcut():
+def test_plan_skips_shortcut_without_resolver():
     root = _mk("root", "F", FOLDER)
-    sc = _mk("s1", "link", drive.SHORTCUT_MIME)
+    sc = _mk("s1", "link", drive.SHORTCUT_MIME, shortcutDetails={"targetId": "t1"})
     res = plan_folder_tree(root, lambda fid, rk: {"root": [sc]}.get(fid, []))
     assert res.n_files == 0
     assert any("shortcut" in reason for _, reason in res.skipped)
+
+
+def test_plan_resolves_shortcut_to_file():
+    root = _mk("root", "F", FOLDER)
+    sc = _mk("s1", "MyLink", drive.SHORTCUT_MIME,
+             shortcutDetails={"targetId": "t1", "targetMimeType": "image/png"})
+    target = _mk("t1", "real.png", "image/png", size=500)
+    res = plan_folder_tree(root, lambda fid, rk: {"root": [sc]}.get(fid, []),
+                           get_meta=lambda fid, rk: target)
+    assert res.n_files == 1
+    t = res.file_tasks[0]
+    assert t.file_id == "t1"          # downloads the target's content
+    assert t.name == "MyLink"         # under the shortcut's name
+    assert t.size == 500
+
+
+def test_plan_resolves_shortcut_to_folder():
+    root = _mk("root", "F", FOLDER)
+    sc = _mk("s1", "LinkedDir", drive.SHORTCUT_MIME,
+             shortcutDetails={"targetId": "tfolder"})
+    target_folder = _mk("tfolder", "Real", FOLDER)
+    children = {"root": [sc], "tfolder": [_mk("f1", "inside.bin", size=20)]}
+    res = plan_folder_tree(
+        root, lambda fid, rk: children.get(fid, []),
+        get_meta=lambda fid, rk: target_folder)
+    assert res.n_files == 1
+    assert res.file_tasks[0].rel_path == "F/LinkedDir/inside.bin"
+
+
+def test_plan_shortcut_target_unreadable():
+    root = _mk("root", "F", FOLDER)
+    sc = _mk("s1", "BadLink", drive.SHORTCUT_MIME,
+             shortcutDetails={"targetId": "gone"})
+
+    def boom(fid, rk):
+        raise RuntimeError("404")
+
+    res = plan_folder_tree(root, lambda fid, rk: {"root": [sc]}.get(fid, []),
+                           get_meta=boom)
+    assert res.n_files == 0
+    assert any("unreadable" in reason for _, reason in res.skipped)
 
 
 def test_plan_passes_resource_key_to_lister():
