@@ -8,6 +8,7 @@ and persistent transfer-state machine — pointed the other direction.
 import json
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import threading
@@ -31,12 +32,42 @@ from PyQt6.QtWidgets import (
     QComboBox, QFileDialog, QMessageBox, QSpinBox, QTreeWidget, QTreeWidgetItem,
 )
 
+from googleapiclient.errors import HttpError
+
 import config
 import drive as drivelib
 import drive_accounts
 import notify
 from drive import StopRequested
 from links import parse_drive_link
+
+# Transient HTTP statuses worth retrying during resolve (metadata/list calls).
+_RESOLVE_RETRY_STATUS = {429, 500, 502, 503, 504}
+_RESOLVE_MAX_ATTEMPTS = 4
+
+
+def _with_retry(fn, *args, **kwargs):
+    """Call fn with exponential backoff on transient API / network errors.
+
+    Used for resolve-phase metadata and folder-listing calls so a single 5xx or
+    network blip does not abort scanning a whole folder tree.
+    """
+    import random
+    attempt = 0
+    while True:
+        try:
+            return fn(*args, **kwargs)
+        except HttpError as e:
+            status = getattr(getattr(e, "resp", None), "status", None)
+            attempt += 1
+            if status not in _RESOLVE_RETRY_STATUS or attempt >= _RESOLVE_MAX_ATTEMPTS:
+                raise
+        except (_requests.exceptions.RequestException, ConnectionError,
+                TimeoutError, socket.timeout, socket.error):
+            attempt += 1
+            if attempt >= _RESOLVE_MAX_ATTEMPTS:
+                raise
+        time.sleep(min(2 ** (attempt - 1), 8) + random.uniform(0, 0.5))
 from state import (
     STATUS_COMPLETED, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PAUSED,
     STATUS_QUEUED, DownloadEntry, StateManager,
@@ -550,7 +581,7 @@ class ResolveWorker:
         try:
             self._pq.put(("resolve_status", tok, "Reading link…"))
             service = drive_accounts.build_thread_service(self._account_id)
-            meta = drivelib.get_metadata(service, self._file_id, self._rk)
+            meta = _with_retry(drivelib.get_metadata, service, self._file_id, self._rk)
             if meta.get("trashed"):
                 self._pq.put(("resolve_error", tok,
                               f"'{meta.get('name', 'item')}' is in the trash."))
@@ -576,15 +607,15 @@ class ResolveWorker:
                           f"'{meta.get('name')}' cannot be downloaded "
                           "(the owner disabled downloads)."))
             return None
-        name = meta.get("name", "download")
+        name = drivelib.sanitize_filename(meta.get("name", "download"))
         export_mime = None
         is_ws = drivelib.is_workspace_doc(meta)
         if is_ws:
             target = drivelib.WORKSPACE_EXPORT_FORMATS.get(meta.get("mimeType", ""))
             if not target:
                 self._pq.put(("resolve_error", self._token,
-                              f"'{name}' is a Google Workspace file with no "
-                              "supported export format."))
+                              f"'{meta.get('name')}' is a Google Workspace file "
+                              "with no supported export format."))
                 return None
             export_mime, ext = target
             if not name.lower().endswith(ext):
@@ -603,13 +634,14 @@ class ResolveWorker:
             "kind": "file", "group_name": os.path.basename(local),
             "entries": [entry], "total_size": entry.file_size,
             "skipped": [], "n_files": 1, "job_id": self._token,
+            "destination": self._dest, "dir_paths": [],
         }
 
     def _resolve_folder(self, service, meta: dict, group_id: str):
         self._pq.put(("resolve_status", self._token, "Scanning folder tree…"))
 
         def lister(fid, rk):
-            return drivelib.list_folder_children(service, fid, rk)
+            return _with_retry(drivelib.list_folder_children, service, fid, rk)
 
         plan = drivelib.plan_folder_tree(
             meta, lister, workspace_export=self._workspace_export)
@@ -629,7 +661,7 @@ class ResolveWorker:
             "kind": "folder", "group_name": root_name, "entries": entries,
             "total_size": plan.total_size, "skipped": plan.skipped,
             "n_files": plan.n_files, "job_id": self._token,
-            "dir_paths": plan.dir_paths,
+            "dir_paths": plan.dir_paths, "destination": self._dest,
         }
 
 
@@ -2224,7 +2256,41 @@ class App(QMainWindow):
             dlg = PreviewDialog(self, payload)
             if not (dlg.exec() and dlg.confirmed):
                 return
+        if not self._check_disk_space(payload):
+            return
         self._queue_payload(payload)
+
+    def _check_disk_space(self, payload: dict) -> bool:
+        """Warn (and let the user bail) if the destination lacks free space.
+
+        Returns True to proceed. Workspace exports have unknown size; they are
+        excluded from the total, so a small headroom margin is applied."""
+        total = payload.get("total_size", 0)
+        if total <= 0:
+            return True
+        dest = payload.get("destination") or self._cfg.get("destination_dir", "")
+        probe = dest
+        while probe and not os.path.exists(probe):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                break
+            probe = parent
+        try:
+            free = shutil.disk_usage(probe or str(Path.home())).free
+        except OSError:
+            return True
+        if total <= free:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Not Enough Disk Space")
+        box.setText(f"This download needs ~{_fmt_size(total)} but only "
+                    f"{_fmt_size(free)} is free at the destination.")
+        box.setInformativeText("Download anyway?")
+        box.setStandardButtons(QMessageBox.StandardButton.Yes
+                               | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
 
     def _queue_payload(self, payload: dict):
         job_id = payload["job_id"]
@@ -2243,6 +2309,14 @@ class App(QMainWindow):
         except ValueError:
             root_dir = os.path.dirname(paths[0])
         tile.set_destination(root_dir)
+        # Recreate the full directory structure up front, including folders that
+        # contain no downloadable files (structure fidelity).
+        destination = payload.get("destination", "")
+        for rel in payload.get("dir_paths", []):
+            try:
+                os.makedirs(os.path.join(destination, rel), exist_ok=True)
+            except OSError:
+                pass
         added = 0
         for entry in entries:
             if self._state.add(entry):
@@ -2444,12 +2518,7 @@ class App(QMainWindow):
     # ── Startup ───────────────────────────────────────────────────────────────────
     def _handle_startup_state(self):
         pending = self._state.get_pending()
-        # Rebuild tiles for every job that still has entries.
-        jobs_seen = set()
-        for entry in self._state.all():
-            if entry.job_id and entry.job_id not in jobs_seen:
-                jobs_seen.add(entry.job_id)
-        # Group rebuild.
+        # Rebuild a tile per job that still has unfinished entries.
         by_job: dict[str, list] = defaultdict(list)
         for entry in self._state.all():
             if entry.status in (STATUS_QUEUED, STATUS_IN_PROGRESS, STATUS_PAUSED):

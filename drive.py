@@ -180,15 +180,39 @@ def list_folder_children(service, folder_id: str,
 
 # ── Filename collision de-duplication ──────────────────────────────────────────
 
+# Characters that are illegal or dangerous in a single path component.
+_ILLEGAL_FS_CHARS = set('/\\\x00:')
+_RESERVED_NAMES = {".", ".."}
+
+
+def sanitize_filename(name: str) -> str:
+    """Make a Drive name safe to use as a single local path component.
+
+    Drive lets a file be named "a/b.txt", "..", or contain control characters;
+    used verbatim those would escape the destination directory or create
+    unexpected nesting. Replace path separators / control chars with '-', strip
+    trailing dots and spaces (Windows-hostile), and map reserved names.
+    """
+    if not name:
+        return "untitled"
+    cleaned = "".join(
+        "-" if (ch in _ILLEGAL_FS_CHARS or ord(ch) < 32) else ch
+        for ch in name
+    )
+    cleaned = cleaned.rstrip(" .")
+    if not cleaned or cleaned in _RESERVED_NAMES:
+        return "untitled"
+    return cleaned
+
+
 def dedupe_local_name(name: str, used: set[str]) -> str:
     """Drive allows two files with the same name in one folder; the local FS does
-    not. Append ' (1)', ' (2)', … before the extension until unique.
+    not. Sanitize, then append ' (1)', ' (2)', … before the extension until unique.
 
     `used` holds lowercased names already taken in the target directory; the
     chosen name is added to it. Matching is case-insensitive (macOS/Windows safe).
     """
-    if not name:
-        name = "untitled"
+    name = sanitize_filename(name)
     if name.lower() not in used:
         used.add(name.lower())
         return name
@@ -253,7 +277,7 @@ def plan_folder_tree(root_meta: dict, list_children: ListChildren,
     skips items with canDownload=false, and maps Workspace docs to export targets.
     """
     result = PlanResult()
-    root_name = root_meta.get("name", "folder")
+    root_name = sanitize_filename(root_meta.get("name", "folder"))
     root_rk = root_meta.get("resourceKey")
     result.dir_paths.append(root_name)
 

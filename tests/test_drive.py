@@ -13,7 +13,7 @@ import drive  # noqa: E402
 from drive import (  # noqa: E402
     AbuseAcknowledgeRequired, DownloadDisabled, FileTask, QuotaExceeded,
     StopRequested, TokenBucket, compute_resume_offset, dedupe_local_name,
-    plan_folder_tree, stream_download, verify_file,
+    plan_folder_tree, sanitize_filename, stream_download, verify_file,
 )
 
 FOLDER = drive.FOLDER_MIME
@@ -49,6 +49,48 @@ def test_dedupe_case_insensitive():
 def test_dedupe_empty_name():
     used = set()
     assert dedupe_local_name("", used) == "untitled"
+
+
+# ── sanitize_filename ────────────────────────────────────────────────────────
+
+def test_sanitize_slash():
+    assert sanitize_filename("a/b.txt") == "a-b.txt"
+
+
+def test_sanitize_backslash_and_colon():
+    assert sanitize_filename("a\\b:c") == "a-b-c"
+
+
+def test_sanitize_control_chars():
+    assert sanitize_filename("a\x00b\x01c") == "a-b-c"
+
+
+def test_sanitize_dotdot():
+    assert sanitize_filename("..") == "untitled"
+    assert sanitize_filename(".") == "untitled"
+
+
+def test_sanitize_trailing_dots_spaces():
+    assert sanitize_filename("name.  ") == "name"
+
+
+def test_sanitize_normal_passthrough():
+    assert sanitize_filename("Holiday 2024.mov") == "Holiday 2024.mov"
+
+
+def test_dedupe_sanitizes():
+    used = set()
+    assert dedupe_local_name("a/b.txt", used) == "a-b.txt"
+
+
+def test_plan_sanitizes_unsafe_names():
+    root = _mk("root", "Top/Secret", FOLDER)
+    tree = {"root": [_mk("f1", "../evil.sh"), _mk("f2", "ok/name.bin")]}
+    res = plan_folder_tree(root, lambda fid, rk: tree.get(fid, []))
+    # Root folder name sanitized; no path escapes.
+    for t in res.file_tasks:
+        assert ".." not in t.rel_path.split("/")
+        assert t.rel_path.startswith("Top-Secret/")
 
 
 # ── compute_resume_offset ────────────────────────────────────────────────────

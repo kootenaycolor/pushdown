@@ -140,6 +140,35 @@ def test_app_queue_payload_creates_tile(app, tmp_path, monkeypatch):
     assert started  # dispatch was triggered
 
 
+def test_app_folder_recreates_empty_dirs(app, tmp_path, monkeypatch):
+    a, qapp = app
+    monkeypatch.setattr(a, "_start_next_downloads", lambda: None)
+    dest = str(tmp_path / "dl")
+    entry = main.DownloadEntry.new(
+        drive_file_id="F1", file_name="cover.jpg", file_size=10,
+        local_path=os.path.join(dest, "Album", "cover.jpg"), account_id="acct",
+        group_id="G", group_name="Album", rel_path="Album/cover.jpg", job_id="JOB3")
+    payload = {"kind": "folder", "group_name": "Album", "entries": [entry],
+              "total_size": 10, "skipped": [], "n_files": 1, "job_id": "JOB3",
+              "preview": False, "destination": dest,
+              "dir_paths": ["Album", "Album/empty_sub", "Album/2024"]}
+    a._handle_resolve_done(payload)
+    # Even the folder with no downloadable files is recreated on disk.
+    assert os.path.isdir(os.path.join(dest, "Album", "empty_sub"))
+    assert os.path.isdir(os.path.join(dest, "Album", "2024"))
+
+
+def test_app_disk_space_ok_proceeds(app, tmp_path, monkeypatch):
+    a, qapp = app
+    monkeypatch.setattr(a, "_start_next_downloads", lambda: None)
+    # Plenty of free space → no dialog, proceeds.
+    payload = {"kind": "file", "group_name": "x", "entries": [], "total_size": 5,
+              "skipped": [], "n_files": 0, "job_id": "JOBX", "preview": False,
+              "destination": str(tmp_path), "dir_paths": []}
+    # n_files 0 short-circuits before disk check; assert _check_disk_space alone.
+    assert a._check_disk_space({"total_size": 5, "destination": str(tmp_path)})
+
+
 def test_app_clear_completed_removes_empty_tile(app, tmp_path, monkeypatch):
     a, qapp = app
     monkeypatch.setattr(a, "_start_next_downloads", lambda: None)
