@@ -126,7 +126,19 @@ STONE_DARK    = "#98989D"
 MIST_DARK     = "#48484A"
 GRAPHITE_DARK = "#C0C0C0"
 
+# Semi-transparent glass variants (light mode)
+BG_GLASS       = "rgba(241, 240, 240, 0.60)"
+SURFACE_GLASS  = "rgba(255, 255, 255, 0.55)"
+SURFACE2_GLASS = "rgba(247, 247, 247, 0.58)"
+
+# Dark mode glass variants
+BG_GLASS_DARK       = "rgba(28, 28, 30, 0.60)"
+SURFACE_GLASS_DARK  = "rgba(44, 44, 46, 0.55)"
+SURFACE2_GLASS_DARK = "rgba(58, 58, 60, 0.58)"
+
 _IS_DARK: bool = False
+# Set True after per-widget glass is applied; panels switch to transparent bg
+GLASS_PANELS_ACTIVE: bool = False
 
 
 def _th_bg()           -> str: return BG_DARK        if _IS_DARK else BG
@@ -146,26 +158,56 @@ def _th_surface_hover() -> str: return SURFACE_HOVER_DARK if _IS_DARK else SURFA
 def _th_surface_pressed() -> str: return SURFACE_PRESSED_DARK if _IS_DARK else SURFACE_PRESSED
 def _th_ink_disabled() -> str: return INK_DISABLED_DARK if _IS_DARK else INK_DISABLED
 def _th_teal_link()    -> str: return TEAL_MID        if _IS_DARK else TEAL_DEEP
-def _th_teal_wash()    -> str: return TEAL_WASH_DARK  if _IS_DARK else TEAL_WASH
+def _th_teal_wash()      -> str: return TEAL_WASH_DARK      if _IS_DARK else TEAL_WASH
+def _th_bg_glass()       -> str: return BG_GLASS_DARK       if _IS_DARK else BG_GLASS
+def _th_surface_glass()  -> str: return SURFACE_GLASS_DARK  if _IS_DARK else SURFACE_GLASS
+def _th_surface2_glass() -> str: return SURFACE2_GLASS_DARK if _IS_DARK else SURFACE2_GLASS
 
 
 def _load_theme_overrides() -> None:
-    theme_path = Path.home() / ".downpush-theme.json"
-    if not theme_path.exists():
-        return
-    try:
-        data = json.loads(theme_path.read_text())
-    except Exception:
+    """Load color/glass overrides: ~/.uplift-theme.json first, then ~/.downpush-theme.json."""
+    data: dict = {}
+    for fname in (".uplift-theme.json", ".downpush-theme.json"):
+        p = Path.home() / fname
+        if p.exists():
+            try:
+                data.update(json.loads(p.read_text()))
+            except Exception:
+                pass
+    if not data:
         return
     g = globals()
+
+    def _rgba(hex_c: str, alpha: float) -> str:
+        c = QColor(hex_c)
+        return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha:.2f})"
+
     for key in ("BG", "SURFACE", "SURFACE2", "INK", "STONE", "MIST", "GRAPHITE",
                 "BG_DARK", "SURFACE_DARK", "SURFACE2_DARK", "INK_DARK",
                 "STONE_DARK", "MIST_DARK", "GRAPHITE_DARK",
                 "TEAL", "TEAL_DEEP", "TEAL_MID", "TEAL_SOFT", "TEAL_PALE", "TEAL_WASH",
-                "GREEN", "RED", "YELLOW", "GREEN_DARK", "RED_DARK", "YELLOW_DARK",
+                "GREEN", "RED", "YELLOW",
+                "GREEN_DARK", "RED_DARK", "YELLOW_DARK",
+                "SURFACE_HOVER", "SURFACE_HOVER_DARK",
+                "SURFACE_PRESSED", "SURFACE_PRESSED_DARK",
+                "INK_DISABLED", "INK_DISABLED_DARK", "FOCUS_RING",
                 "TOGGLE_ON", "TOGGLE_OFF", "TOGGLE_OFF_DARK", "TOGGLE_KNOB"):
         if key in data:
             g[key] = data[key]
+
+    al = float(data.get("GLASS_ALPHA_LIGHT", 0.60))
+    ad = float(data.get("GLASS_ALPHA_DARK",  0.60))
+    g["BG_GLASS"]            = _rgba(g["BG"],           al)
+    g["SURFACE_GLASS"]       = _rgba(g["SURFACE"],      al)
+    g["SURFACE2_GLASS"]      = _rgba(g["SURFACE2"],     al)
+    g["BG_GLASS_DARK"]       = _rgba(g["BG_DARK"],      ad)
+    g["SURFACE_GLASS_DARK"]  = _rgba(g["SURFACE_DARK"], ad)
+    g["SURFACE2_GLASS_DARK"] = _rgba(g["SURFACE2_DARK"],ad)
+
+    for sp_key, default in (("SP_PANEL_H", 20), ("SP_PANEL_V", 10),
+                             ("SP_QUEUE_H", 20), ("SP_TILE_GAP", 10), ("SP_ROW_GAP", 4)):
+        if sp_key in data:
+            g[sp_key] = int(data[sp_key])
 
 
 _load_theme_overrides()
@@ -1218,12 +1260,13 @@ class DownloadTile(QFrame):
         accent.setStyleSheet(f"background: {TEAL}; border: none;")
         outer.addWidget(accent)
 
-        inner = QWidget()
+        self._inner = inner = QWidget()
         inner.setStyleSheet(f"background: {_th_surface()};")
         il = QVBoxLayout(inner)
         il.setContentsMargins(0, 0, 0, 0)
         il.setSpacing(0)
-        il.addWidget(self._build_header(title, kind))
+        self._hdr = self._build_header(title, kind)
+        il.addWidget(self._hdr)
         self._prog_bar = GradientBar(pct=0.0, height=3)
         il.addWidget(self._prog_bar)
         il.addWidget(self._build_controls_row())
@@ -1295,6 +1338,24 @@ class DownloadTile(QFrame):
             b.clicked.connect(slot)
             lay.addWidget(b)
         return row
+
+    def refresh_theme(self):
+        if GLASS_PANELS_ACTIVE:
+            self.setStyleSheet(
+                f"DownloadTile {{ background: transparent; "
+                f"border: 1px solid {TEAL_PALE}; border-radius: 2px; }}")
+            self._inner.setStyleSheet("QWidget { background: transparent; }")
+            self._hdr.setStyleSheet("QFrame { background: transparent; }")
+            self._tri.setStyleSheet(f"color: {_th_graphite()};")
+            self._count_lbl.setStyleSheet(f"color: {_th_graphite()};")
+        else:
+            self.setStyleSheet(
+                f"DownloadTile {{ background: {_th_surface()}; "
+                f"border: 1px solid {TEAL_PALE}; border-radius: 2px; }}")
+            self._inner.setStyleSheet(f"background: {_th_surface()};")
+            self._hdr.setStyleSheet(f"background: {_th_surface()};")
+            self._tri.setStyleSheet(f"color: {_th_stone()};")
+            self._count_lbl.setStyleSheet(f"color: {_th_stone()};")
 
     def set_destination(self, path: str):
         self._dest_root = path
@@ -2207,6 +2268,31 @@ class App(QMainWindow):
         self._queue_panel = QueuePanel(app=self)
         root.addWidget(self._queue_panel, 1)
 
+    def prepare_glass_panels(self):
+        """Call BEFORE show(). Marks panel widgets transparent so native glass shows through."""
+        try:
+            import pyqt_liquidglass as lg
+            lg.prepare_widget_for_glass(self._panel)
+            lg.prepare_widget_for_glass(self._queue_panel)
+        except Exception:
+            pass
+
+    def apply_glass_panels(self):
+        """Call AFTER show() and first layout pass. Inserts native glass behind each panel."""
+        global GLASS_PANELS_ACTIVE
+        try:
+            import pyqt_liquidglass as lg
+            opts = lg.GlassOptions(corner_radius=12)
+            lg.apply_glass_to_widget(self._panel, options=opts)
+            lg.apply_glass_to_widget(self._queue_panel, options=opts)
+            GLASS_PANELS_ACTIVE = True
+            self._panel.setStyleSheet("LinkInputPanel { background: transparent; border: none; }")
+            self._queue_panel.setStyleSheet("background: transparent;")
+            for tile in self._tiles.values():
+                tile.refresh_theme()
+        except Exception:
+            pass
+
     def _on_scheme_changed(self, _scheme):
         global _IS_DARK
         _IS_DARK = (QApplication.instance().styleHints().colorScheme()
@@ -2779,5 +2865,7 @@ if __name__ == "__main__":
     except Exception:
         pass
     window = App()
+    window.prepare_glass_panels()
     window.show()
+    QTimer.singleShot(0, window.apply_glass_panels)
     sys.exit(app.exec())

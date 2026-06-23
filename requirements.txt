@@ -5,3 +5,5 @@ google-auth-httplib2>=0.1.1
 requests>=2.31.0
 keyring>=24.0.0
 pyobjc-framework-Cocoa>=10.0
+pyqt-liquidglass
+pyobjc-framework-Quartz
