@@ -1836,7 +1836,8 @@ class LinkInputPanel(QFrame):
         self._recent_btn.setObjectName("ghost")
         self._recent_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._recent_btn.setToolTip("Show recent Drive links")
-        self._recent_btn.clicked.connect(self._link_combo.showPopup)
+        self._recent_btn.clicked.connect(
+            lambda: QTimer.singleShot(0, self._link_combo.showPopup))
         self._recent_btn.setEnabled(False)
         r1.addWidget(self._recent_btn)
 

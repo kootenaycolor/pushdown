@@ -254,12 +254,22 @@ if [ "$MAKE_DMG" = "1" ]; then
   done < <(find "$SP_DEST" -name "*.so" -print0 2>/dev/null)
 
   echo "  Signing…"
+  # SIGNING_IDENTITY env var: Developer ID string for release builds, or "-" for ad-hoc.
+  _SIGN="${SIGNING_IDENTITY:--}"
+  _SIGN_FLAGS="--force"
+  if [ "$_SIGN" != "-" ]; then
+    _SIGN_FLAGS="--force --options runtime --timestamp"
+  fi
   while IFS= read -r -d '' f; do
-    codesign --force -s - "$f" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    codesign $_SIGN_FLAGS -s "$_SIGN" "$f" 2>/dev/null || true
   done < <(find "$DMG_APP/Contents/Frameworks" -type f \( -name "*.so" -o -name "*.dylib" \) -print0)
-  codesign --force -s - "$BUNDLED_FW/Python" 2>/dev/null || true
-  codesign --force -s - "$DMG_APP/Contents/MacOS/$APP_NAME" 2>/dev/null || true
-  codesign --force -s - "$DMG_APP" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  codesign $_SIGN_FLAGS -s "$_SIGN" "$BUNDLED_FW/Python" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  codesign $_SIGN_FLAGS -s "$_SIGN" "$DMG_APP/Contents/MacOS/$APP_NAME" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  codesign $_SIGN_FLAGS --deep -s "$_SIGN" "$DMG_APP" 2>/dev/null || true
 
   echo "  Creating DMG…"
   ln -s /Applications "$DMG_STAGING/Applications"
