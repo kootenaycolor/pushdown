@@ -16,3 +16,14 @@ __pycache__/
 
 # macOS
 .DS_Store
+out/
+.build/
+*.dmg
+node_modules/
+.venv/
+venv/
+.ruff_cache/
+.env
+*.key
+scratch/
+*.log

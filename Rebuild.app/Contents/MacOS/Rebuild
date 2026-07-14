@@ -1,0 +1,35 @@
+#!/bin/bash
+# Double-click to rebuild this project's app by running its build.sh.
+# Finder gives .app executables a bare environment — set PATH explicitly.
+set -u
+
+PROJECT_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+NAME="Pushdown"
+LOG="/tmp/pushdown_build.log"
+
+export PATH="/Library/Frameworks/Python.framework/Versions/3.14/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+for d in "$HOME"/.nvm/versions/node/*/bin; do
+  [ -d "$d" ] && export PATH="$d:$PATH"
+done
+
+notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"$NAME\""; }
+alert()  { /usr/bin/osascript -e "display dialog \"$1\" buttons {\"OK\"} default button \"OK\" with icon stop with title \"$NAME Build\""; }
+
+cd "$PROJECT_DIR" || { alert "Cannot find project folder."; exit 1; }
+
+if [ ! -f build.sh ]; then
+  alert "No build.sh found in $PROJECT_DIR."
+  exit 1
+fi
+
+notify "Building $NAME…"
+: > "$LOG"
+
+if bash build.sh >> "$LOG" 2>&1; then
+  notify "Done — $NAME rebuilt."
+  [ -d dist ] && open dist
+else
+  TAIL=$(tail -25 "$LOG" | sed 's/"/\\"/g')
+  alert "Build failed. Last output:\n\n${TAIL}\n\nFull log: $LOG"
+  exit 1
+fi
