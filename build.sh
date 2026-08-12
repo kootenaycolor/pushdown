@@ -144,9 +144,11 @@ if [ -f "$SCRIPT_DIR/design/pushdown.icns" ]; then
 fi
 
 # ── Source files ────────────────────────────────────────────────────────────
-cp "$SCRIPT_DIR/main.py" "$DIST/Contents/Resources/main.py"
-for f in drive.py state.py config.py drive_accounts.py links.py notify.py; do
-  cp "$SCRIPT_DIR/$f" "$DIST/Contents/Resources/"
+# Copy every top-level module. This was a hardcoded list, which silently
+# dropped dropbox_accounts/dropbox_engine/frameio_engine when they were added
+# and left the app crashing on launch with ModuleNotFoundError.
+for f in "$SCRIPT_DIR"/*.py; do
+  cp "$f" "$DIST/Contents/Resources/"
 done
 
 if [ -d "$SCRIPT_DIR/fonts" ]; then
@@ -161,6 +163,50 @@ if [ -f "$SCRIPT_DIR/credentials.json" ]; then
   cp "$SCRIPT_DIR/credentials.json" "$DIST/Contents/Resources/credentials.json"
   chmod 600 "$DIST/Contents/Resources/credentials.json"
 fi
+
+# ── Import check ────────────────────────────────────────────────────────────
+# Every module the bundled sources import must be findable: either bundled
+# alongside them, in the stdlib, or installed in the build Python. Runs before
+# the app is copied to /Applications, so a bad build can't replace a good one.
+PYBIN="$PYFW/bin/python3"
+[ -x "$PYBIN" ] || PYBIN="python3"
+"$PYBIN" - "$DIST/Contents/Resources" << 'PYCHECK'
+import ast, importlib.util, pathlib, sys
+
+res = pathlib.Path(sys.argv[1])
+bundled = {p.stem for p in res.glob("*.py")}
+missing = {}
+
+for path in sorted(res.glob("*.py")):
+    for node in ast.walk(ast.parse(path.read_text(), path.name)):
+        if isinstance(node, ast.Import):
+            names = [a.name.split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module.split(".")[0]]
+        else:
+            continue
+        for name in names:
+            if name in bundled or name in sys.stdlib_module_names:
+                continue
+            try:
+                found = importlib.util.find_spec(name) is not None
+            except (ImportError, ValueError):
+                found = False
+            if not found:
+                missing.setdefault(name, set()).add(path.name)
+
+if missing:
+    print("")
+    print("BUILD FAILED — these modules are missing from the app bundle:")
+    for name, files in sorted(missing.items()):
+        print(f"  {name}  (imported by {', '.join(sorted(files))})")
+    print("")
+    print("A local module needs its .py file next to build.sh; anything else")
+    print("needs installing with pip and adding to requirements.txt.")
+    sys.exit(1)
+
+print(f"  (import check passed — {len(bundled)} modules bundled)")
+PYCHECK
 
 codesign --deep --force -s - "$DIST" 2>/dev/null && echo "  (ad-hoc signed)" || echo "  (signing skipped)"
 
