@@ -45,6 +45,9 @@ DEFAULTS = {
     "link_history": [],
     # When True, single public files can be downloaded without a connected account.
     "anonymous_mode_enabled": False,
+    # Active account IDs for non-Drive services.
+    "active_dropbox_account_id": "",
+    "active_frameio_account_id": "",
 }
 
 

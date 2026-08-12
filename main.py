@@ -37,9 +37,17 @@ from googleapiclient.errors import HttpError
 import config
 import drive as drivelib
 import drive_accounts
+import dropbox_accounts
+import dropbox_engine
+import frameio_engine
 import notify
 from drive import StopRequested, AnonDownloadBlocked
-from links import parse_drive_link, KIND_FOLDER
+from dropbox_engine import (DropboxAuthError, DropboxRateLimited,
+                             DropboxTransientError, DropboxDownloadBlocked)
+from frameio_engine import (FrameioLinkExpired, FrameioDownloadDisabled,
+                             FrameioTransientError, FrameioDownloadUrlExpired)
+from links import (parse_drive_link, parse_resource, KIND_FOLDER,
+                   SERVICE_DRIVE, SERVICE_DROPBOX, SERVICE_FRAMEIO)
 
 # Transient HTTP statuses worth retrying during resolve (metadata/list calls).
 _RESOLVE_RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -988,6 +996,457 @@ class AnonDownloadWorker:
                     self._pq.put(("status", entry.id,
                                   f"Network error — retrying in {remaining}s  "
                                   f"(attempt {retry_count}/{self.MAX_RETRIES})"))
+                    time.sleep(1)
+
+
+# ── DropboxResolveWorker ──────────────────────────────────────────────────────
+
+class DropboxResolveWorker:
+    """Resolve a Dropbox shared link: list files and create DownloadEntry objects."""
+
+    def __init__(self, token: str, shared_link_url: str, account_id: str,
+                 destination: str, pq: queue.Queue, url: str = ""):
+        self._token    = token
+        self._link     = shared_link_url
+        self._acct     = account_id
+        self._dest     = destination
+        self._pq       = pq
+        self._url      = url
+
+    def run(self):
+        tok = self._token
+        try:
+            self._pq.put(("resolve_status", tok, "Reading Dropbox link…"))
+
+            access = dropbox_accounts.get_access_token(self._acct)
+            if not access:
+                self._pq.put(("resolve_error", tok,
+                    "Dropbox token missing. Reconnect the account in Accounts."))
+                return
+
+            from links import KIND_FOLDER as _KF
+            # Detect folder vs file from URL pattern
+            is_folder = ("/scl/fo/" in self._link or "/sh/" in self._link)
+
+            if is_folder:
+                self._pq.put(("resolve_status", tok, "Listing Dropbox folder…"))
+                file_entries = dropbox_engine.list_shared_folder(access, self._link)
+            else:
+                probe = dropbox_engine.probe_shared_file(access, self._link)
+                file_entries = [probe]
+
+            if not file_entries:
+                self._pq.put(("resolve_error", tok, "No files found in this Dropbox link."))
+                return
+
+            job_id    = tok
+            group_id  = tok
+            # Use last path segment of the link as group name, or single filename
+            import re as _re
+            if is_folder:
+                m = _re.search(r"/([^/?]+)(?:\?|$)", self._link)
+                group_name = m.group(1) if m else "Dropbox folder"
+            else:
+                group_name = dropbox_engine.sanitize_filename(file_entries[0].name)
+
+            os.makedirs(self._dest, exist_ok=True)
+            entries = []
+            dir_paths = set()
+            for fe in file_entries:
+                # rel_path is like "/subfolder/file.mp4" — strip leading slash
+                rel = fe.path_lower.lstrip("/") if fe.path_lower else fe.name
+                parts = rel.split("/")
+                safe_parts = [dropbox_engine.sanitize_filename(p) for p in parts]
+                safe_rel = os.path.join(*safe_parts) if len(safe_parts) > 1 else safe_parts[0]
+
+                local = os.path.join(self._dest, safe_rel)
+                # Track sub-directories to mkdir
+                if len(safe_parts) > 1:
+                    dir_paths.add(os.path.dirname(local))
+
+                entry = DownloadEntry.new(
+                    drive_file_id=fe.path_lower,   # file path within folder
+                    file_name=safe_parts[-1],
+                    file_size=fe.size,
+                    local_path=local,
+                    account_id=self._acct,
+                    group_id=group_id,
+                    group_name=group_name,
+                    rel_path=safe_rel,
+                    job_id=job_id,
+                    service=SERVICE_DROPBOX,
+                    remote_url=self._link,
+                )
+                entries.append(entry)
+
+            total_size = sum(fe.size for fe in file_entries)
+            payload = {
+                "kind": "folder" if is_folder else "file",
+                "group_name": group_name,
+                "entries": entries,
+                "total_size": total_size,
+                "skipped": [],
+                "n_files": len(entries),
+                "job_id": job_id,
+                "destination": self._dest,
+                "dir_paths": list(dir_paths),
+                "file_id": self._link,
+                "resource_key": None,
+                "url": self._url,
+                "account_id": self._acct,
+                "service": SERVICE_DROPBOX,
+            }
+            self._pq.put(("resolve_done", tok, payload))
+
+        except DropboxAuthError as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+        except DropboxDownloadBlocked as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+        except Exception as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+
+
+# ── DropboxDownloadWorker ─────────────────────────────────────────────────────
+
+class DropboxDownloadWorker:
+    MAX_RETRIES        = 5
+    _STATE_SAVE_INTERVAL = 2.0
+
+    def __init__(self, entry: DownloadEntry, state: StateManager,
+                 pq: queue.Queue, stop_event: threading.Event,
+                 bucket: drivelib.TokenBucket, verify: bool):
+        self._entry  = entry
+        self._state  = state
+        self._pq     = pq
+        self._stop   = stop_event
+        self._bucket = bucket
+        self._verify = verify
+        self._last_save = 0.0
+
+    def _progress_cb(self, written: int) -> None:
+        self._pq.put(("progress", self._entry.id, written))
+        now = time.monotonic()
+        if now - self._last_save >= self._STATE_SAVE_INTERVAL:
+            self._last_save = now
+            self._state.update(self._entry.id, bytes_downloaded=written)
+
+    def run(self):
+        entry    = self._entry
+        entry_id = entry.id
+        partial  = entry.partial_path()
+        try:
+            self._pq.put(("status", entry_id, "Connecting…"))
+            os.makedirs(os.path.dirname(entry.local_path) or ".", exist_ok=True)
+            self._state.update(entry_id, status=STATUS_IN_PROGRESS)
+
+            access = dropbox_accounts.get_access_token(entry.account_id)
+            if not access:
+                raise DropboxAuthError(
+                    "Dropbox token missing. Reconnect the account in Accounts.")
+
+            self._pq.put(("status", entry_id, "Downloading…"))
+            written = self._download_with_retries(entry, partial, access)
+            if written is None:
+                return
+
+            if self._verify and entry.file_size > 0:
+                self._pq.put(("verifying", entry_id, None))
+                ok, reason = dropbox_engine.verify_file(partial, entry.file_size)
+                if not ok:
+                    try:
+                        os.remove(partial)
+                    except OSError:
+                        pass
+                    self._state.update(entry_id, status=STATUS_FAILED,
+                                       error=f"Verification failed: {reason}",
+                                       bytes_downloaded=0)
+                    self._pq.put(("error", entry_id, f"Verification failed: {reason}"))
+                    return
+
+            final = entry.local_path
+            if os.path.exists(final):
+                final = unique_disk_path(os.path.dirname(final),
+                                          os.path.basename(final))
+            os.replace(partial, final)
+            final_size = os.path.getsize(final)
+            self._state.update(entry_id, status=STATUS_COMPLETED,
+                               local_path=final, bytes_downloaded=final_size,
+                               completed_at=datetime.now(timezone.utc).isoformat())
+            self._pq.put(("done", entry_id, final))
+
+        except StopRequested:
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_PAUSED, bytes_downloaded=disk)
+            self._pq.put(("cancelled", entry_id, None))
+        except DropboxAuthError as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+        except DropboxDownloadBlocked as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+        except OSError as e:
+            msg = DownloadWorker._friendly_oserror(e)
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_FAILED, error=msg,
+                               bytes_downloaded=disk)
+            self._pq.put(("error", entry_id, msg))
+        except Exception as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+
+    def _download_with_retries(self, entry, partial, access):
+        retry_count = 0
+        while True:
+            try:
+                return dropbox_engine.download_file(
+                    access,
+                    entry.remote_url,      # shared link (folder or file)
+                    entry.drive_file_id,   # file path within folder (or "")
+                    partial,
+                    entry.file_size,
+                    progress_cb=self._progress_cb,
+                    stop_event=self._stop,
+                    bucket=self._bucket,
+                )
+            except StopRequested:
+                raise
+            except DropboxAuthError:
+                raise
+            except DropboxDownloadBlocked:
+                raise
+            except DropboxRateLimited as e:
+                retry_count += 1
+                if retry_count > self.MAX_RETRIES:
+                    raise RuntimeError(
+                        f"Dropbox rate limit hit {self.MAX_RETRIES} times. Give it a few minutes.")
+                wait = min(e.retry_after, 60)
+                self._pq.put(("status", entry.id,
+                               f"Rate limited — waiting {wait}s…"))
+                for remaining in range(wait, 0, -1):
+                    if self._stop.is_set():
+                        raise StopRequested()
+                    time.sleep(1)
+            except (DropboxTransientError, _requests.exceptions.RequestException,
+                    ConnectionError, TimeoutError) as e:
+                retry_count += 1
+                if retry_count > self.MAX_RETRIES:
+                    raise RuntimeError(
+                        f"Network error after {self.MAX_RETRIES} retries: {e}")
+                self._pq.put(("retrying", entry.id, retry_count))
+                wait = max(1, 2 ** (retry_count - 1))
+                for remaining in range(wait, 0, -1):
+                    if self._stop.is_set():
+                        raise StopRequested()
+                    self._pq.put(("status", entry.id,
+                                   f"Network error — retrying in {remaining}s "
+                                   f"(attempt {retry_count}/{self.MAX_RETRIES})"))
+                    time.sleep(1)
+
+
+# ── FrameioResolveWorker ──────────────────────────────────────────────────────
+
+class FrameioResolveWorker:
+    """Resolve a Frame.io public review link into downloadable assets."""
+
+    def __init__(self, token: str, file_id: str, destination: str,
+                 pq: queue.Queue, url: str = ""):
+        self._token = token
+        self._fid   = file_id    # presentation token or f.io URL
+        self._dest  = destination
+        self._pq    = pq
+        self._url   = url
+
+    def run(self):
+        tok = self._token
+        try:
+            self._pq.put(("resolve_status", tok, "Reading Frame.io link…"))
+            presentation = frameio_engine.resolve_review_link(self._fid)
+
+            if not presentation.assets:
+                self._pq.put(("resolve_error", tok,
+                    "No downloadable assets found in this Frame.io review link.\n"
+                    "The creator may have disabled downloads."))
+                return
+
+            group_name = frameio_engine.sanitize_filename(presentation.name)
+            job_id     = tok
+            os.makedirs(self._dest, exist_ok=True)
+
+            entries = []
+            dir_paths = set()
+            for asset in presentation.assets:
+                safe_rel = asset.rel_path or asset.name
+                local = os.path.join(self._dest, safe_rel)
+                if os.path.dirname(safe_rel):
+                    dir_paths.add(os.path.dirname(local))
+
+                entry = DownloadEntry.new(
+                    drive_file_id=asset.asset_id,
+                    file_name=asset.name,
+                    file_size=asset.size,
+                    local_path=local,
+                    account_id="",
+                    group_id=tok,
+                    group_name=group_name,
+                    rel_path=safe_rel,
+                    job_id=job_id,
+                    service=SERVICE_FRAMEIO,
+                    remote_url=asset.download_url,
+                )
+                entries.append(entry)
+
+            total_size = sum(a.size for a in presentation.assets)
+            payload = {
+                "kind": "folder" if len(entries) > 1 else "file",
+                "group_name": group_name,
+                "entries": entries,
+                "total_size": total_size,
+                "skipped": [],
+                "n_files": len(entries),
+                "job_id": job_id,
+                "destination": self._dest,
+                "dir_paths": list(dir_paths),
+                "file_id": self._fid,
+                "resource_key": None,
+                "url": self._url,
+                "account_id": "",
+                "service": SERVICE_FRAMEIO,
+            }
+            self._pq.put(("resolve_done", tok, payload))
+
+        except FrameioLinkExpired as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+        except FrameioDownloadDisabled as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+        except Exception as e:
+            self._pq.put(("resolve_error", tok, str(e)))
+
+
+# ── FrameioDownloadWorker ─────────────────────────────────────────────────────
+
+class FrameioDownloadWorker:
+    MAX_RETRIES        = 4
+    _STATE_SAVE_INTERVAL = 2.0
+
+    def __init__(self, entry: DownloadEntry, state: StateManager,
+                 pq: queue.Queue, stop_event: threading.Event,
+                 bucket: drivelib.TokenBucket, verify: bool):
+        self._entry  = entry
+        self._state  = state
+        self._pq     = pq
+        self._stop   = stop_event
+        self._bucket = bucket
+        self._verify = verify
+        self._last_save = 0.0
+
+    def _progress_cb(self, written: int) -> None:
+        self._pq.put(("progress", self._entry.id, written))
+        now = time.monotonic()
+        if now - self._last_save >= self._STATE_SAVE_INTERVAL:
+            self._last_save = now
+            self._state.update(self._entry.id, bytes_downloaded=written)
+
+    def run(self):
+        entry    = self._entry
+        entry_id = entry.id
+        partial  = entry.partial_path()
+        try:
+            self._pq.put(("status", entry_id, "Connecting…"))
+            os.makedirs(os.path.dirname(entry.local_path) or ".", exist_ok=True)
+            self._state.update(entry_id, status=STATUS_IN_PROGRESS)
+            self._pq.put(("status", entry_id, "Downloading…"))
+
+            written = self._download_with_retries(entry, partial)
+            if written is None:
+                return
+
+            if self._verify and entry.file_size > 0:
+                self._pq.put(("verifying", entry_id, None))
+                ok, reason = frameio_engine.verify_file(partial, entry.file_size)
+                if not ok:
+                    try:
+                        os.remove(partial)
+                    except OSError:
+                        pass
+                    self._state.update(entry_id, status=STATUS_FAILED,
+                                       error=f"Verification failed: {reason}",
+                                       bytes_downloaded=0)
+                    self._pq.put(("error", entry_id, f"Verification failed: {reason}"))
+                    return
+
+            final = entry.local_path
+            if os.path.exists(final):
+                final = unique_disk_path(os.path.dirname(final),
+                                          os.path.basename(final))
+            os.replace(partial, final)
+            final_size = os.path.getsize(final)
+            self._state.update(entry_id, status=STATUS_COMPLETED,
+                               local_path=final, bytes_downloaded=final_size,
+                               completed_at=datetime.now(timezone.utc).isoformat())
+            self._pq.put(("done", entry_id, final))
+
+        except StopRequested:
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_PAUSED, bytes_downloaded=disk)
+            self._pq.put(("cancelled", entry_id, None))
+        except (FrameioLinkExpired, FrameioDownloadDisabled) as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+        except OSError as e:
+            msg = DownloadWorker._friendly_oserror(e)
+            disk = os.path.getsize(partial) if os.path.exists(partial) else 0
+            self._state.update(entry_id, status=STATUS_FAILED, error=msg,
+                               bytes_downloaded=disk)
+            self._pq.put(("error", entry_id, msg))
+        except Exception as e:
+            self._state.update(entry_id, status=STATUS_FAILED, error=str(e))
+            self._pq.put(("error", entry_id, str(e)))
+
+    def _download_with_retries(self, entry, partial):
+        download_url = entry.remote_url
+        retry_count  = 0
+        while True:
+            try:
+                return frameio_engine.download_asset(
+                    download_url, partial, entry.file_size,
+                    progress_cb=self._progress_cb,
+                    stop_event=self._stop,
+                    bucket=self._bucket,
+                )
+            except StopRequested:
+                raise
+            except FrameioDownloadUrlExpired:
+                # Re-resolve the presentation to get fresh URLs
+                if retry_count > 0:
+                    raise RuntimeError(
+                        "Frame.io download URL expired and re-resolve also failed.")
+                retry_count += 1
+                self._pq.put(("status", entry.id, "Refreshing Frame.io link…"))
+                try:
+                    presentation = frameio_engine.resolve_review_link(entry.drive_file_id)
+                    for asset in presentation.assets:
+                        if asset.asset_id == entry.drive_file_id or asset.name == entry.file_name:
+                            download_url = asset.download_url
+                            self._state.update(entry.id, remote_url=download_url)
+                            break
+                except Exception as re_err:
+                    raise RuntimeError(
+                        f"Could not refresh Frame.io download URL: {re_err}")
+                self._pq.put(("status", entry.id, "Resuming…"))
+            except (FrameioTransientError, _requests.exceptions.RequestException,
+                    ConnectionError, TimeoutError) as e:
+                retry_count += 1
+                if retry_count > self.MAX_RETRIES:
+                    raise RuntimeError(
+                        f"Network error after {self.MAX_RETRIES} retries: {e}")
+                self._pq.put(("retrying", entry.id, retry_count))
+                wait = max(1, 2 ** (retry_count - 1))
+                for remaining in range(wait, 0, -1):
+                    if self._stop.is_set():
+                        raise StopRequested()
+                    self._pq.put(("status", entry.id,
+                                   f"Network error — retrying in {remaining}s "
+                                   f"(attempt {retry_count}/{self.MAX_RETRIES})"))
                     time.sleep(1)
 
 
@@ -2732,14 +3191,39 @@ class App(QMainWindow):
             self._refresh_history_panel()
 
     def _on_download_requested(self, text: str, preview: bool):
-        parsed = parse_drive_link(text)
+        parsed = parse_resource(text)
         if not parsed:
             QMessageBox.warning(
                 self, "Unrecognized Link",
-                "Could not find a Google Drive file or folder ID in:\n\n"
-                f"{text}\n\nPaste a Drive link or an ID.")
+                "Could not find a supported link in:\n\n"
+                f"{text}\n\nPaste a Google Drive, Dropbox, or Frame.io link.")
             return
 
+        if parsed.service == SERVICE_DROPBOX:
+            acct = self._cfg.get("active_dropbox_account_id", "")
+            if not acct or not any(a["id"] == acct
+                                   for a in dropbox_accounts.list_accounts()):
+                accounts = dropbox_accounts.list_accounts()
+                if accounts:
+                    acct = accounts[0]["id"]
+                    self._cfg["active_dropbox_account_id"] = acct
+                    config.save(self._cfg)
+                else:
+                    QMessageBox.warning(
+                        self, "No Dropbox Account",
+                        "Connect a Dropbox account first.\n\n"
+                        "Open Accounts and click '+ Add Dropbox Account'.")
+                    return
+            self._panel.clear_link()
+            self._resolve_dropbox(parsed.file_id, acct, url=text)
+            return
+
+        if parsed.service == SERVICE_FRAMEIO:
+            self._panel.clear_link()
+            self._resolve_frameio(parsed.file_id, url=text)
+            return
+
+        # Drive
         if self._panel.is_anon_mode():
             if parsed.kind == KIND_FOLDER:
                 QMessageBox.information(
@@ -2777,6 +3261,22 @@ class App(QMainWindow):
         self._titlebar.update_status("Checking public link…", dot_color=TEAL)
         worker = AnonResolveWorker(token, file_id, resource_key, dest,
                                    self._progress_queue, url=url)
+        threading.Thread(target=worker.run, daemon=True).start()
+
+    def _resolve_dropbox(self, shared_link_url: str, account_id: str, url: str = ""):
+        dest = self._cfg.get("destination_dir") or str(Path.home() / "Downloads")
+        token = str(uuid.uuid4())
+        self._titlebar.update_status("Reading Dropbox link…", dot_color=TEAL)
+        worker = DropboxResolveWorker(token, shared_link_url, account_id,
+                                      dest, self._progress_queue, url=url)
+        threading.Thread(target=worker.run, daemon=True).start()
+
+    def _resolve_frameio(self, file_id: str, url: str = ""):
+        dest = self._cfg.get("destination_dir") or str(Path.home() / "Downloads")
+        token = str(uuid.uuid4())
+        self._titlebar.update_status("Reading Frame.io link…", dot_color=TEAL)
+        worker = FrameioResolveWorker(token, file_id, dest,
+                                      self._progress_queue, url=url)
         threading.Thread(target=worker.run, daemon=True).start()
 
     def _on_anon_mode_changed(self, on: bool):
@@ -2824,7 +3324,8 @@ class App(QMainWindow):
 
     # ── Resolve → queue ───────────────────────────────────────────────────────────
     def _handle_resolve_done(self, payload: dict):
-        if payload.get("is_anonymous"):
+        svc = payload.get("service", SERVICE_DRIVE)
+        if payload.get("is_anonymous") or svc in (SERVICE_DROPBOX, SERVICE_FRAMEIO):
             self._titlebar.update_status("Downloading…", _th_stone(),
                                          dot_color=_th_stone())
         else:
@@ -2935,16 +3436,26 @@ class App(QMainWindow):
             if entry.id in self._active_workers:
                 continue
             stop = threading.Event()
-            if entry.is_anonymous:
+            verify = self._cfg.get("verify_checksums", True)
+            svc = getattr(entry, "service", SERVICE_DRIVE)
+            if svc == SERVICE_DROPBOX:
+                worker = DropboxDownloadWorker(
+                    entry, self._state, self._progress_queue, stop,
+                    self._bucket, verify=verify)
+            elif svc == SERVICE_FRAMEIO:
+                worker = FrameioDownloadWorker(
+                    entry, self._state, self._progress_queue, stop,
+                    self._bucket, verify=verify)
+            elif entry.is_anonymous:
                 worker = AnonDownloadWorker(
                     entry, self._state, self._progress_queue, stop, self._bucket,
-                    verify=self._cfg.get("verify_checksums", True))
+                    verify=verify)
             else:
                 worker = DownloadWorker(
                     entry, self._state, self._progress_queue, stop, self._bucket,
                     quota_fallback=self._cfg.get("quota_fallback_enabled", True),
                     quota_cleanup=self._cfg.get("quota_fallback_cleanup", True),
-                    verify=self._cfg.get("verify_checksums", True))
+                    verify=verify)
             t = threading.Thread(target=worker.run, daemon=True)
             self._active_workers[entry.id] = (t, stop)
             self._call_file_row(entry.id, "set_downloading")

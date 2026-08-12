@@ -61,6 +61,8 @@ class DownloadEntry:
     export_mime: Optional[str] = None  # target mime for Workspace export
     job_id: str = ""                   # ID of the job/tile that owns this entry
     is_anonymous: bool = False         # downloaded without OAuth (public file)
+    service: str = "drive"            # "drive" | "dropbox" | "frame.io"
+    remote_url: str = ""              # Dropbox shared link or Frame.io download URL
 
     @classmethod
     def new(cls, drive_file_id: str, file_name: str, file_size: int,
@@ -72,6 +74,8 @@ class DownloadEntry:
             is_workspace_export: bool = False,
             export_mime: Optional[str] = None,
             is_anonymous: bool = False,
+            service: str = "drive",
+            remote_url: str = "",
             status: str = STATUS_QUEUED) -> "DownloadEntry":
         return cls(
             id=str(uuid.uuid4()),
@@ -92,6 +96,8 @@ class DownloadEntry:
             is_workspace_export=is_workspace_export,
             export_mime=export_mime,
             is_anonymous=is_anonymous,
+            service=service,
+            remote_url=remote_url,
         )
 
     def partial_path(self) -> str:

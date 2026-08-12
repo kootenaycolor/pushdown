@@ -7,3 +7,4 @@ keyring>=24.0.0
 pyobjc-framework-Cocoa>=10.0
 pyqt-liquidglass
 pyobjc-framework-Quartz
+dropbox>=12.0.0
