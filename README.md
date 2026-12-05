@@ -244,3 +244,7 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
 Covers the link parser, state persistence, the folder-recursion planner, filename
 collision de-dup, resume-offset logic, the streaming download (mocked transport),
 the quota-fallback path, and an end-to-end pause→restart→resume.
+
+## Icon
+
+House icon scheme (2026-12-05): Kootenay Color (`#1E45D6`) flat Liquid Glass tile, white Material Symbols `download_for_offline`, with the flagship frame. Editable source: `assets/icons/mac/Pushdown.icon`; `build.sh` copies its `.icns` and `Assets.car`. Re-make or re-colour it with the `icon-kitchen` skill (`mac_icon.py … --group kc --flagship`). Icon Kitchen set, if a web or phone set is needed: [kc](https://icon.kitchen/i/H4sIAAAAAAAC_0WPTwvCMAzFv0u8ehH8A7sO7x68iYyuTWYha0bXbcjYdzctij2kL7_Ae8kKs-EJR6hWoK4WlggV7Kg82EP7Zwc8ntxZGXX394CKLPvBxFRQ_dXqM6J-4JDMxHnorYQMZAksxjUksREi9gFhyxE_u5KUza5EaJMuBcg4m4SF3oxzPnQ5IskA1WUP0XevVFQrKUlfJCNltql3L27ifN0DTHBRvMv7yKh1wVZrb6x2z-0De8qMcAgBAAA).

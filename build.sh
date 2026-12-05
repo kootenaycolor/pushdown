@@ -139,8 +139,13 @@ install_name_tool \
   "$DIST/Contents/MacOS/$APP_NAME"
 
 # ── App icon ────────────────────────────────────────────────────────────────
-if [ -f "$SCRIPT_DIR/design/pushdown.icns" ]; then
-  cp "$SCRIPT_DIR/design/pushdown.icns" "$DIST/Contents/Resources/AppIcon.icns"
+if [ -f "$SCRIPT_DIR/assets/icons/mac/Pushdown.icns" ]; then
+  cp "$SCRIPT_DIR/assets/icons/mac/Pushdown.icns" "$DIST/Contents/Resources/AppIcon.icns"
+  # Liquid Glass icon (house icon scheme, icon-kitchen skill): macOS 26 reads Assets.car
+  # via CFBundleIconName ahead of the .icns. Source: assets/icons/mac/Pushdown.icon.
+  cp "$SCRIPT_DIR/assets/icons/mac/Assets.car" "$DIST/Contents/Resources/Assets.car"
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$DIST/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string Pushdown" "$DIST/Contents/Info.plist"
 fi
 
 # ── Source files ────────────────────────────────────────────────────────────
